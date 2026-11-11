@@ -27,6 +27,12 @@ struct RSVPView: View {
     // Word picker — the reading -> RSVP handoff state
     @State private var isWordPickerActive = false
     @State private var pickerSelectedWordIndex: Int? = nil
+    /// True until the user toggles modes in this session: reading mode then
+    /// restores the exact saved line (reopen), instead of the switch-style
+    /// paragraph-at-top + highlight.
+    @State private var restoreExactLineOnEntry = true
+    /// Measured width of the top bar's trailing icon group.
+    @State private var topBarTrailingWidth: CGFloat = 132
 
     init(text: String, documentId: UUID?, startIndex: Int, initialWPM: Double, isSampleText: Bool = false, onExit: @escaping () -> Void) {
         self.text = text
@@ -134,7 +140,8 @@ struct RSVPView: View {
                             pickerSelectedWordIndex: pickerSelectedWordIndex,
                             onWordPicked: { globalIndex in
                                 handleWordPicked(globalIndex)
-                            }
+                            },
+                            restoresExactLine: restoreExactLineOnEntry
                         )
                         .ignoresSafeArea()
                     } else {
@@ -183,15 +190,24 @@ struct RSVPView: View {
                     ZStack {
                         // Progress indicator (Centered absolutely)
                         // During the tutorial, chapter/book progress is replaced by the step count
-                        if tutorial.isActive && tutorial.currentStep != .finished {
-                            Text("\(tutorial.currentStepNumber) of \(TutorialController.totalSteps)")
-                                .font(.custom("EBGaramond-Regular", size: 16))
-                                .foregroundColor(Color(hex: "555555"))
-                        } else {
-                            Text("Chapter \(viewModel.chapterProgressPercentage)% · Book \(viewModel.bookProgressPercentage)%")
-                                .font(.custom("EBGaramond-Regular", size: 16))
-                                .foregroundColor(Color(hex: "555555"))
+                        // Kept clear of both icon groups (inset by the wider,
+                        // measured right group so it stays truly centered),
+                        // falling back to shorter forms on narrow phones.
+                        Group {
+                            if tutorial.isActive && tutorial.currentStep != .finished {
+                                Text("\(tutorial.currentStepNumber) of \(TutorialController.totalSteps)")
+                            } else {
+                                ViewThatFits(in: .horizontal) {
+                                    Text("Chapter \(viewModel.chapterProgressPercentage)% · Book \(viewModel.bookProgressPercentage)%")
+                                    Text("Ch. \(viewModel.chapterProgressPercentage)% · \(viewModel.bookProgressPercentage)%")
+                                    Text("\(viewModel.bookProgressPercentage)%")
+                                }
+                            }
                         }
+                        .font(.custom("EBGaramond-Regular", size: 16))
+                        .foregroundColor(Color(hex: "555555"))
+                        .lineLimit(1)
+                        .padding(.horizontal, topBarTrailingWidth + 4)
 
                         HStack {
                             Button(action: { saveProgressAndExit() }) {
@@ -259,6 +275,11 @@ struct RSVPView: View {
                                         .foregroundColor(Color(hex: "555555"))
                                         .padding(12)
                                 }
+                            }
+                            // The progress title reserves this width on both
+                            // sides, so it can never run under the icons.
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                                topBarTrailingWidth = width
                             }
                         }
                     }
@@ -999,6 +1020,14 @@ struct RSVPView: View {
                 // Mark the view as active — any post-load callbacks will check this
                 // flag before doing work, so late-firing completions after exit are no-ops.
                 isViewActive = true
+
+                // The global default only picks the mode for a book's FIRST
+                // open; from then on the book keeps whatever mode it was last
+                // read in, even if the default changes later.
+                if !isSampleText, let docId = documentId,
+                   LibraryManager.shared.documents.first(where: { $0.id == docId })?.readerMode == nil {
+                    persistCurrentMode()
+                }
                 
                 // Unlock orientation for RSVP view
                 OrientationManager.orientationLock = .allButUpsideDown
@@ -1206,6 +1235,7 @@ struct RSVPView: View {
             // RSVP -> Reading: the current word's paragraph anchors to the top
             // and NormalReadingView highlights the exact word on appear.
             viewModel.pause()
+            restoreExactLineOnEntry = false
             currentMode = .reading
             persistCurrentMode()
             uiHideTimer?.invalidate()
@@ -1228,8 +1258,8 @@ struct RSVPView: View {
         viewModel.pause()
         uiHideTimer?.invalidate()
         withAnimation { showUI = true }
-        // Default = the current position (first word of the top-visible
-        // paragraph if the user has scrolled, the exact word otherwise).
+        // Default = the current position (first fully visible word if the
+        // user has scrolled, the exact word otherwise).
         pickerSelectedWordIndex = viewModel.currentIndex
         withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
             isWordPickerActive = true

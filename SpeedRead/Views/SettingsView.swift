@@ -246,6 +246,11 @@ struct SettingsView: View {
                                 RoundedRectangle(cornerRadius: 12)
                                     .stroke(settings.cardBorderColor.opacity(0.5), lineWidth: 1)
                             )
+
+                            Text("New books open in this mode. Books you've started keep the mode you last used.")
+                                .font(.custom("EBGaramond-Regular", size: 14))
+                                .foregroundColor(settings.mutedTextColor)
+                                .padding(.horizontal, 4)
                         }
                         
                         // Device Books Card

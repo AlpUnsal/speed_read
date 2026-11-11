@@ -34,6 +34,9 @@ struct NormalReadingView: View {
     var isWordPickerActive: Bool = false
     var pickerSelectedWordIndex: Int? = nil
     var onWordPicked: ((Int) -> Void)? = nil
+    /// Reopening a book: put the saved word's LINE at the top (exactly where
+    /// the reader left off) rather than its paragraph start.
+    var restoresExactLine: Bool = false
 
     /// All paragraphs (used for word-index mapping even when not rendered).
     /// Derived from viewModel.paragraphs — never re-tokenized here.
@@ -110,6 +113,12 @@ struct NormalReadingView: View {
             // Triggered by goToIndex (chapter select, search, scrub)
             scrollToCurrentIndexAfterWindowShift()
         }
+        // Font, size, or width changes resize every paragraph: the raw
+        // offset then points at different text (automatic re-anchoring never
+        // fires here), so pin the reader's paragraph back to the top.
+        .onChange(of: settings.fontSizeMultiplier) { _, _ in reanchorAfterRelayout() }
+        .onChange(of: settings.fontName) { _, _ in reanchorAfterRelayout() }
+        .onChange(of: textWidth) { _, _ in reanchorAfterRelayout() }
         }
     }
 
@@ -140,6 +149,7 @@ struct NormalReadingView: View {
                                 alignment: level == 1 ? .center : .natural,
                                 availableWidth: textWidth,
                                 isTokenJoined: paragraph.isTokenJoined,
+                                paragraphID: paragraph.id,
                                 highlightedTokenIndex: localHighlightIndex(for: paragraph),
                                 highlightColor: highlightUIColor,
                                 onWordTapped: { local in handleWordTap(paragraph: paragraph, localIndex: local) },
@@ -176,6 +186,7 @@ struct NormalReadingView: View {
                                 alignment: .natural,
                                 availableWidth: textWidth,
                                 isTokenJoined: paragraph.isTokenJoined,
+                                paragraphID: paragraph.id,
                                 highlightedTokenIndex: localHighlightIndex(for: paragraph),
                                 highlightColor: highlightUIColor,
                                 onWordTapped: { local in handleWordTap(paragraph: paragraph, localIndex: local) },
@@ -214,18 +225,13 @@ struct NormalReadingView: View {
             // scrollPosition anchoring and the natural content top agree — a
             // re-anchored top row lands exactly where resting at the top puts
             // it. Top clears the top bar overlay; bottom the controls.
-            .contentMargins(.top, 56, for: .scrollContent)
+            .contentMargins(.top, topContentMargin, for: .scrollContent)
             .contentMargins(.bottom, 100, for: .scrollContent)
             .scrollPosition(id: $topVisibleParagraphID, anchor: .top)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.contentInsets.top <= 1
             } action: { _, pinned in
                 isPinnedAtTop = pinned
-                // The offset leaving the hard top is the arrival signal for
-                // the entry priming re-anchor — reveal the content.
-                if !pinned && !isPrimed {
-                    isPrimed = true
-                }
             }
             .onScrollPhaseChange { _, newPhase in
                 scrollPhase = newPhase
@@ -242,6 +248,10 @@ struct NormalReadingView: View {
                 case .idle:
                     // Scroll session ended — record a breadcrumb for big jumps.
                     if let departure = jumpDepartureIndex {
+                        // Refine the paragraph-level position tracked during
+                        // the scroll to the exact first fully visible word,
+                        // so saves never round back to a paragraph start.
+                        commitExactTopWord()
                         if abs(viewModel.currentIndex - departure) > viewModel.jumpSnapshotThreshold {
                             viewModel.recordReadingJumpSnapshot(departureIndex: departure)
                         }
@@ -305,17 +315,32 @@ struct NormalReadingView: View {
     /// moment the re-anchor lands, with a timeout as safety net.
     private func primeUpwardBuffer() {
         guard !isPrimed else { return }
-        guard windowStart > 0, let anchorID = topVisibleParagraphID else {
-            // Already at the true start of the book — nothing to buffer.
+        guard let anchorID = topVisibleParagraphID else {
             isPrimed = true
+            return
+        }
+        let exactWord: Int? = restoresExactLine ? viewModel.currentIndex : nil
+        guard windowStart > 0 else {
+            // Already at the true start of the book — nothing to buffer, but
+            // a reopen still scrolls to the exact saved line.
+            if let exactWord {
+                DispatchQueue.main.async {
+                    correctAnchor(to: anchorID, wordIndex: exactWord) { isPrimed = true }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { isPrimed = true }
+            } else {
+                isPrimed = true
+            }
             return
         }
         // One layout pass with the unbuffered window first, so the re-anchor
         // write applies to mounted content.
         DispatchQueue.main.async {
             windowStart = max(0, windowStart - 100)
-            forceReanchor(to: anchorID)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            // Reveal only once the anchor is verified in place, so the
+            // estimate-based first landing never shows.
+            forceReanchor(to: anchorID, wordIndex: exactWord) { isPrimed = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                 isPrimed = true
             }
         }
@@ -327,6 +352,9 @@ struct NormalReadingView: View {
     private var paragraphSpacing: CGFloat { 20 }
     private var emptyLineSpacing: CGFloat { 16 }
     private var horizontalPadding: CGFloat { 28 }
+    /// Content inset clearing the top bar — the line the reader's position
+    /// is measured from.
+    private var topContentMargin: CGFloat { 56 }
 
     private func headingTopSpacing(level: Int) -> CGFloat {
         switch level {
@@ -593,13 +621,13 @@ struct NormalReadingView: View {
 
     // MARK: - Arrival Highlight
 
-    private func triggerArrivalHighlight(at wordIndex: Int) {
+    private func triggerArrivalHighlight(at wordIndex: Int, duration: TimeInterval = 2.0) {
         arrivalHighlightGeneration += 1
         let generation = arrivalHighlightGeneration
         withAnimation(.easeIn(duration: 0.15)) {
             arrivalHighlightWordIndex = wordIndex
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
             if arrivalHighlightGeneration == generation {
                 withAnimation(.easeOut(duration: 0.3)) {
                     arrivalHighlightWordIndex = nil
@@ -694,13 +722,60 @@ struct NormalReadingView: View {
     /// it already holds is a no-op, so the write goes nil → rowID across two
     /// runloop turns; index tracking stays suppressed throughout via
     /// programmaticScrollTargetID.
-    private func forceReanchor(to rowID: Int) {
+    private func forceReanchor(to rowID: Int, wordIndex: Int? = nil, completion: (() -> Void)? = nil) {
         programmaticScrollTargetID = rowID
         topVisibleParagraphID = nil
         DispatchQueue.main.async {
             // If a touch landed in the gap, the user owns the scroll now.
-            guard scrollPhase == .idle else { return }
+            guard scrollPhase == .idle else { completion?(); return }
             topVisibleParagraphID = rowID
+            correctAnchor(to: rowID, wordIndex: wordIndex, completion: completion)
+        }
+    }
+
+    /// The scrollPosition write lands using LazyVStack's ESTIMATED heights
+    /// for rows that were never laid out (e.g. the 100 rows just inserted
+    /// above) — typically several lines off. Once the target row is mounted,
+    /// measure where it actually sits and shift the offset so its top rests
+    /// exactly on the top content margin. Retries while the row isn't
+    /// mounted yet or the correction itself re-measured rows above.
+    /// With `wordIndex`, the line holding that word (instead of the row top)
+    /// is placed on the margin — an exact restore of a saved position.
+    private func correctAnchor(to rowID: Int, wordIndex: Int? = nil, attempt: Int = 0, completion: (() -> Void)? = nil) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard scrollPhase == .idle, attempt < 4 else { completion?(); return }
+            guard let view = ParagraphViewRegistry.view(for: rowID),
+                  let scrollView = view.enclosingScrollView else {
+                // Landed far enough off that the row isn't mounted: write the
+                // binding again (estimates near the target are better now).
+                topVisibleParagraphID = nil
+                DispatchQueue.main.async {
+                    guard scrollPhase == .idle else { completion?(); return }
+                    topVisibleParagraphID = rowID
+                    correctAnchor(to: rowID, wordIndex: wordIndex, attempt: attempt + 1, completion: completion)
+                }
+                return
+            }
+            var lineOffset: CGFloat = 0
+            if let wordIndex, rowID < allParagraphs.count {
+                let paragraph = allParagraphs[rowID]
+                let local = wordIndex - paragraph.wordStartIndex
+                if local > 0, local < paragraph.wordCount,
+                   let top = view.lineTop(forTokenIndex: local) {
+                    lineOffset = top
+                }
+            }
+            let rowTop = view.convert(CGPoint.zero, to: scrollView).y + lineOffset
+            let insets = scrollView.adjustedContentInset
+            let minY = -insets.top
+            let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + insets.bottom)
+            let target = min(max(rowTop - topContentMargin, minY), maxY)
+            if abs(target - scrollView.contentOffset.y) > 1 {
+                scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
+                correctAnchor(to: rowID, wordIndex: wordIndex, attempt: attempt + 1, completion: completion)
+            } else {
+                completion?()
+            }
         }
     }
 
@@ -721,11 +796,80 @@ struct NormalReadingView: View {
     /// stays suppressed the whole time via programmaticScrollTargetID.
     private func scrollToCurrentIndexAfterWindowShift() {
         guard !allParagraphs.isEmpty else { return }
-        setWindowAround(paragraphForWordIndex: viewModel.currentIndex)
-        programmaticScrollTargetID = paragraphIDForWordIndex(viewModel.currentIndex)
+        let wordIndex = viewModel.currentIndex
+        let targetID = paragraphIDForWordIndex(wordIndex)
+        setWindowAround(paragraphForWordIndex: wordIndex)
+        programmaticScrollTargetID = targetID
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            scrollToWordIndex(viewModel.currentIndex, animated: true)
+            if let targetID, targetID == topVisibleParagraphID {
+                // Binding already holds the target, so a plain write would be
+                // a no-op and a partially scrolled-off paragraph would stay
+                // put — force the paragraph start back to the top.
+                forceReanchor(to: targetID)
+            } else {
+                scrollToWordIndex(wordIndex, animated: true)
+                if let targetID {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        correctAnchor(to: targetID)
+                    }
+                }
+            }
+            // Mark the exact landing word (search hit, return pill, scrub,
+            // chapter start). Held a little longer than on entry so it is
+            // still visible once a dismissing sheet/cover clears.
+            triggerArrivalHighlight(at: wordIndex, duration: 3.0)
         }
+    }
+
+    /// After a re-layout (font, size, width): put the paragraph holding the
+    /// current word back at the top and mark the word, since its on-screen
+    /// spot within the paragraph moved.
+    private func reanchorAfterRelayout() {
+        guard !allParagraphs.isEmpty, isPrimed,
+              let targetID = paragraphIDForWordIndex(viewModel.currentIndex) else { return }
+        // Keep the current word's line exactly on the top edge.
+        forceReanchor(to: targetID, wordIndex: viewModel.currentIndex)
+        triggerArrivalHighlight(at: viewModel.currentIndex)
+    }
+
+    // MARK: - Exact Position
+
+    /// Global index of the first word on the first line fully below the top
+    /// content margin, resolved from live TextKit layout. nil if the rows
+    /// around the top aren't mounted.
+    private func exactTopWordIndex() -> Int? {
+        guard let topID = topVisibleParagraphID, !allParagraphs.isEmpty else { return nil }
+        // The scrollPosition row can be the one under the status bar, above
+        // the margin line — scan a few rows from just before it.
+        let first = max(0, topID - 1)
+        let last = min(allParagraphs.count - 1, topID + 4)
+        guard first <= last else { return nil }
+        for id in first...last {
+            let paragraph = allParagraphs[id]
+            guard !paragraph.isEmpty, paragraph.wordCount > 0 else { continue }
+            guard let view = ParagraphViewRegistry.view(for: id),
+                  let scrollView = view.enclosingScrollView else { continue }
+            let edgeY = scrollView.bounds.minY + topContentMargin
+            let localY = view.convert(CGPoint(x: 0, y: edgeY), from: scrollView).y
+            // Edge below this paragraph: it's fully above the margin line.
+            if localY >= view.bounds.height { continue }
+            let local: Int
+            if localY <= 0 {
+                local = 0
+            } else if let token = view.firstTokenIndex(onLineAtOrBelow: localY) {
+                local = token
+            } else {
+                continue
+            }
+            return paragraph.wordStartIndex + min(local, paragraph.wordCount - 1)
+        }
+        return nil
+    }
+
+    /// Commits the exact top word as the reading position (user scrolls only).
+    private func commitExactTopWord() {
+        guard let exact = exactTopWordIndex() else { return }
+        viewModel.updateIndexForReading(exact)
     }
 
     /// Scrolls by writing the scrollPosition binding, which keeps binding and

@@ -21,6 +21,9 @@ struct ParagraphTextKitView: UIViewRepresentable {
     /// True when `text` is tokens joined by single spaces (chunked paragraphs)
     /// — token ranges then come from a plain space split, which is exact.
     var isTokenJoined: Bool = false
+    /// Render-level paragraph ID — registers the backing view so reading mode
+    /// can ask which word sits at the top edge of the viewport.
+    var paragraphID: Int? = nil
     var highlightedTokenIndex: Int? = nil
     var highlightColor: UIColor = .clear
     /// Fired for any tap inside the paragraph, with the nearest token index.
@@ -59,6 +62,10 @@ struct ParagraphTextKitView: UIViewRepresentable {
             isTokenJoined: isTokenJoined
         )
         uiView.setHighlight(tokenIndex: highlightedTokenIndex, color: highlightColor)
+        if let paragraphID {
+            uiView.registeredID = paragraphID
+            ParagraphViewRegistry.register(uiView, for: paragraphID)
+        }
         context.coordinator.onWordTapped = onWordTapped
         context.coordinator.onWordLongPressed = onWordLongPressed
     }
@@ -165,12 +172,18 @@ final class TextKitParagraphUIView: UIView {
 
     /// Local token index -> UTF-16 range in the displayed text.
     private var tokenNSRanges: [NSRange] = []
+    /// Last paragraph ID this view was registered under.
+    var registeredID: Int? = nil
     private var configuredKey: String = ""
 
     // Translucent highlight over the word — reads as a text highlighter.
     // A CALayer so appearance/disappearance fades without redrawing glyphs.
     private let highlightLayer = CAShapeLayer()
     private var highlightedTokenIndex: Int? = nil
+    private var highlightColor: UIColor? = nil
+    /// Set when text/font/width change — the highlight rect must be
+    /// recomputed even if the highlighted token index is unchanged.
+    private var highlightLayoutDirty = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -205,6 +218,7 @@ final class TextKitParagraphUIView: UIView {
         } else {
             tokenNSRanges = TextTokenizer.tokenizeWithRanges(text).map { NSRange($0.range, in: text) }
         }
+        highlightLayoutDirty = true
         setNeedsDisplay()
     }
 
@@ -271,20 +285,72 @@ final class TextKitParagraphUIView: UIView {
     // MARK: - Highlight
 
     func setHighlight(tokenIndex: Int?, color: UIColor) {
-        guard tokenIndex != highlightedTokenIndex else { return }
+        let indexChanged = tokenIndex != highlightedTokenIndex
+        let colorChanged = color != highlightColor
+        guard indexChanged || colorChanged || highlightLayoutDirty else { return }
+        let layoutDirty = highlightLayoutDirty
         highlightedTokenIndex = tokenIndex
+        highlightColor = color
+        highlightLayoutDirty = false
 
         if let index = tokenIndex, let wordRect = rect(forTokenIndex: index) {
             let path = UIBezierPath(
                 roundedRect: wordRect.insetBy(dx: -4, dy: -2),
                 cornerRadius: 5
             )
+            // Re-layouts (font size, width) and theme changes move or
+            // recolor the existing highlight in place — no implicit
+            // animation, no fade replay.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             highlightLayer.path = path.cgPath
             highlightLayer.fillColor = color.cgColor
-            animateHighlight(to: 1, duration: 0.15)
-        } else {
+            CATransaction.commit()
+            if indexChanged { animateHighlight(to: 1, duration: 0.15) }
+        } else if indexChanged || layoutDirty {
             animateHighlight(to: 0, duration: 0.3)
         }
+    }
+
+    // MARK: - Viewport Queries
+
+    /// Local index of the first token on the first line whose top is at or
+    /// below `y` (view coordinates) — i.e. the first fully visible line when
+    /// `y` is the viewport's top edge. nil when no line starts below `y`.
+    func firstTokenIndex(onLineAtOrBelow y: CGFloat) -> Int? {
+        guard !tokenNSRanges.isEmpty else { return nil }
+        let glyphRange = layoutManager.glyphRange(for: textContainer)
+        var lineCharLocation: Int? = nil
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, usedRect, _, lineGlyphRange, stop in
+            // Small tolerance: a line flush with the edge counts as visible.
+            if usedRect.minY >= y - 2 {
+                lineCharLocation = self.layoutManager.characterRange(
+                    forGlyphRange: lineGlyphRange, actualGlyphRange: nil
+                ).location
+                stop.pointee = true
+            }
+        }
+        guard let location = lineCharLocation else { return nil }
+        return tokenNSRanges.firstIndex(where: { NSMaxRange($0) > location })
+    }
+
+    /// Top (view coordinates) of the line holding a token's first glyph —
+    /// the same usedRect metric `firstTokenIndex(onLineAtOrBelow:)` reads,
+    /// so placing this y on the viewport edge round-trips exactly.
+    func lineTop(forTokenIndex index: Int) -> CGFloat? {
+        guard index >= 0, index < tokenNSRanges.count else { return nil }
+        let glyphIndex = layoutManager.glyphIndexForCharacter(at: tokenNSRanges[index].location)
+        return layoutManager.lineFragmentUsedRect(forGlyphAt: glyphIndex, effectiveRange: nil).minY
+    }
+
+    /// Nearest enclosing UIScrollView (the SwiftUI ScrollView's backing view).
+    var enclosingScrollView: UIScrollView? {
+        var view = superview
+        while let v = view {
+            if let scroll = v as? UIScrollView { return scroll }
+            view = v.superview
+        }
+        return nil
     }
 
     private func animateHighlight(to opacity: Float, duration: CFTimeInterval) {
@@ -295,5 +361,28 @@ final class TextKitParagraphUIView: UIView {
         animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
         highlightLayer.opacity = opacity
         highlightLayer.add(animation, forKey: "opacity")
+    }
+}
+
+// MARK: - Registry
+
+/// Weak map from render paragraph ID to its mounted backing view. Lets reading
+/// mode resolve the exact word at the viewport's top edge from live TextKit
+/// layout. Main thread only.
+enum ParagraphViewRegistry {
+    private static let views = NSMapTable<NSNumber, TextKitParagraphUIView>.strongToWeakObjects()
+
+    static func register(_ view: TextKitParagraphUIView, for id: Int) {
+        views.setObject(view, forKey: NSNumber(value: id))
+    }
+
+    /// The mounted view for `id`, if it is currently in a window. A view may
+    /// be registered under a stale ID after SwiftUI reuses it, so callers
+    /// verify via `registeredID`.
+    static func view(for id: Int) -> TextKitParagraphUIView? {
+        guard let view = views.object(forKey: NSNumber(value: id)),
+              view.window != nil,
+              view.registeredID == id else { return nil }
+        return view
     }
 }
