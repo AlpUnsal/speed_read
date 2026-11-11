@@ -436,7 +436,8 @@ struct PDFParsingService {
                                         title: title,
                                         pageIndex: i,
                                         wordOffsetOnPage: offset,
-                                        isFromOutline: true
+                                        isFromOutline: true,
+                                        level: detectedSections[idx].level
                                     )
                                     // logger.info("Refined STRICT '\(title)' -> Offset \(offset)")
                                 } else {
@@ -564,7 +565,8 @@ struct PDFParsingService {
                     title: section.title,
                     wordStartIndex: trueWordIndex,
                     wordEndIndex: endIndex,
-                    type: .section
+                    type: .section,
+                    level: section.isFromOutline ? section.level : nil
                 ))
                 // logger.info("Added Section: \(section.title) [\(trueWordIndex)-\(endIndex)]")
             } else {
@@ -582,6 +584,7 @@ struct PDFParsingService {
         let pageIndex: Int
         let wordOffsetOnPage: Int
         let isFromOutline: Bool
+        var level: Int = 1
     }
     
     // MARK: - Helper Methods
@@ -757,21 +760,21 @@ struct PDFParsingService {
         logger.error("Extracting Outline...")
         var sections: [InternalSection] = []
         
-        func traverse(_ outline: PDFOutline) {
+        func traverse(_ outline: PDFOutline, depth: Int) {
             if let label = outline.label, let dest = outline.destination, let page = dest.page {
                 let pageIndex = document.index(for: page)
-                sections.append(InternalSection(title: label, pageIndex: pageIndex, wordOffsetOnPage: 0, isFromOutline: true))
+                sections.append(InternalSection(title: label, pageIndex: pageIndex, wordOffsetOnPage: 0, isFromOutline: true, level: depth))
             }
             for i in 0..<outline.numberOfChildren {
                 if let child = outline.child(at: i) {
-                    traverse(child)
+                    traverse(child, depth: depth + 1)
                 }
             }
         }
         
         for i in 0..<root.numberOfChildren {
              if let child = root.child(at: i) {
-                 traverse(child)
+                 traverse(child, depth: 1)
              }
         }
         return sections

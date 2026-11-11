@@ -789,11 +789,25 @@ class RSVPViewModel: ObservableObject {
         if let current = currentNavigationPoint,
            let currentIdx = navigationPoints.firstIndex(where: { $0.id == current.id }),
            currentIdx < navigationPoints.count - 1 {
-            let next = navigationPoints[currentIdx + 1]
-            goToIndex(next.wordStartIndex)
+            var nextIdx = currentIdx + 1
+            // Sitting on a heading-only group entry ("PART II"): its first
+            // chapter is only a few words away — go to the chapter after it.
+            if isTinyGroupHeader(currentIdx), nextIdx + 1 < navigationPoints.count {
+                nextIdx += 1
+            }
+            goToIndex(navigationPoints[nextIdx].wordStartIndex)
             return true
         }
         return false
+    }
+
+    /// A navigation point that only holds a heading (e.g. "PART I") and heads
+    /// deeper entries — not a place to stop when stepping between chapters.
+    private func isTinyGroupHeader(_ idx: Int) -> Bool {
+        guard idx + 1 < navigationPoints.count else { return false }
+        let point = navigationPoints[idx]
+        return point.wordCount < ChapterCleaner.minWords
+            && (navigationPoints[idx + 1].level ?? 1) > (point.level ?? 1)
     }
     
     /// Jump to the previous section (chapter/page)
@@ -810,8 +824,12 @@ class RSVPViewModel: ObservableObject {
             }
             // Otherwise go to previous chapter
             if currentIdx > 0 {
-                let prev = navigationPoints[currentIdx - 1]
-                goToIndex(prev.wordStartIndex)
+                var prevIdx = currentIdx - 1
+                // Step over a heading-only group entry to the previous chapter.
+                if isTinyGroupHeader(prevIdx), prevIdx > 0 {
+                    prevIdx -= 1
+                }
+                goToIndex(navigationPoints[prevIdx].wordStartIndex)
                 return true
             }
         }

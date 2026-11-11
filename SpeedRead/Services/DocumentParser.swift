@@ -33,31 +33,32 @@ struct DocumentParser {
     }
     
     /// Parse document at URL and return text with navigation points
-    /// Parse document at URL and return text with navigation points
     static func parseWithNavigation(url: URL) -> ParseResult? {
+        guard let raw = parseRaw(url: url) else { return nil }
+        let ext = url.pathExtension.lowercased()
+        return cleanUp(raw, isPDF: ext == "pdf", keepNavigationAsIs: ext == "docx")
+    }
+
+    /// Format-specific parsing, before boilerplate stripping.
+    private static func parseRaw(url: URL) -> ParseResult? {
         let fileExtension = url.pathExtension.lowercased()
         
         switch fileExtension {
         case "txt":
             if let text = parseTXT(url: url) {
-                let headings = HeadingDetector.createNavigationPoints(from: text)
-                let points = !headings.isEmpty ? headings : PageChunker.createPages(from: text)
-                return ParseResult(text: text, navigationPoints: points, title: nil)
+                return ParseResult(text: text, navigationPoints: [], title: nil)
             }
             return nil
         case "pdf":
             return parsePDF(url: url)
         case "docx":
             if let result = DOCXParser.parseWithHeadings(url: url) {
-                let points = !result.navigationPoints.isEmpty ? result.navigationPoints : PageChunker.createPages(from: result.text)
-                return ParseResult(text: result.text, navigationPoints: points, title: result.title)
+                return ParseResult(text: result.text, navigationPoints: result.navigationPoints, title: result.title)
             }
             return nil
         case "rtf":
             if let text = parseRTF(url: url) {
-                let headings = HeadingDetector.createNavigationPoints(from: text)
-                let points = !headings.isEmpty ? headings : PageChunker.createPages(from: text)
-                return ParseResult(text: text, navigationPoints: points, title: nil)
+                return ParseResult(text: text, navigationPoints: [], title: nil)
             }
             return nil
         case "epub":
@@ -68,6 +69,53 @@ struct DocumentParser {
         default:
             return nil
         }
+    }
+
+    /// Shared post-processing for every format: strip Project Gutenberg
+    /// boilerplate (so the book opens at its real start), then make sure the
+    /// chapter list is clean — detecting headings or falling back to pages
+    /// when the format supplied none.
+    /// - keepNavigationAsIs: DOCX headings come from real heading styles and
+    ///   may legitimately be short — don't merge or reshape them.
+    private static func cleanUp(_ raw: ParseResult, isPDF: Bool, keepNavigationAsIs: Bool = false) -> ParseResult {
+        var text = raw.text
+        var points = raw.navigationPoints.filter { $0.type != .page }
+        var figures = raw.figures
+        var knownWordCount: Int?
+
+        if let stripped = GutenbergCleaner.strip(text: text, navigationPoints: points) {
+            text = stripped.text
+            points = stripped.navigationPoints
+            knownWordCount = stripped.keptWords
+            // Figures carry word indices too — shift them with the text.
+            figures = figures.compactMap { f in
+                let idx = f.wordIndex - stripped.removedPrefixWords
+                guard idx >= 0, idx < stripped.keptWords else { return nil }
+                return FigureAnnotation(id: f.id, wordIndex: idx, caption: f.caption, imageFileName: f.imageFileName)
+            }
+        }
+
+        if !points.isEmpty && !keepNavigationAsIs {
+            let totalWords: Int
+            if isPDF {
+                let tokenized = TextTokenizer.tokenizeParagraphs(text)
+                totalWords = tokenized.words.count
+                let starts = Set(tokenized.paragraphs.filter { !$0.isEmpty }.map(\.wordStartIndex))
+                points = ChapterCleaner.snapToTitles(points, words: tokenized.words, paragraphStarts: starts)
+            } else {
+                totalWords = knownWordCount ?? TextTokenizer.tokenizeParagraphs(text).words.count
+            }
+            points = ChapterCleaner.normalize(points, totalWords: totalWords)
+        }
+        if points.isEmpty {
+            if isPDF { text = HeadingDetector.splitRunInChapterLabels(text) }
+            points = HeadingDetector.createNavigationPoints(from: text)
+        }
+        if points.isEmpty {
+            points = PageChunker.createPages(from: text)
+        }
+        return ParseResult(text: text, navigationPoints: points, title: raw.title,
+                           figures: figures, figureImages: raw.figureImages)
     }
     
     /// Parse and Save directly to Inbox (Crash Prevention Strategy)
@@ -107,15 +155,26 @@ struct DocumentParser {
     
     // MARK: - TXT Parser
     private static func parseTXT(url: URL) -> String? {
-        do {
-            return try String(contentsOf: url, encoding: .utf8)
-        } catch {
-            // Try other encodings
-            if let data = try? Data(contentsOf: url) {
-                return String(data: data, encoding: .ascii) ?? String(data: data, encoding: .isoLatin1)
-            }
-            return nil
+        var text: String?
+        if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
+            text = utf8
+        } else if let data = try? Data(contentsOf: url) {
+            text = String(data: data, encoding: .windowsCP1252) ?? String(data: data, encoding: .isoLatin1)
         }
+        // Windows/old-Mac line endings: paragraphs are split on "\n\n", so
+        // CRLF text would otherwise read as one giant paragraph.
+        return text.map(normalizeLineEndings)
+    }
+
+    /// CRLF / CR → LF, and whitespace-only lines → empty, so paragraph
+    /// breaks are always exactly "\n\n". (Swift treats "\r\n" as a single
+    /// Character, so `contains("\r")` would miss it — check scalars.)
+    static func normalizeLineEndings(_ text: String) -> String {
+        var t = text
+        if t.unicodeScalars.contains("\r") {
+            t = t.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        }
+        return t.replacingOccurrences(of: "[ \t\u{00A0}]+\n", with: "\n", options: .regularExpression)
     }
     
     // MARK: - PDF Parser
@@ -134,21 +193,7 @@ struct DocumentParser {
             // logger.debug("DocumentParser: PDF Service returned text length: \(text.count)")
             
             if !text.isEmpty {
-                // If we found specific navigation points (Sections), use them.
-                // Otherwise, fallback to HeadingDetector, and finally PageChunker
-                if !navigationPoints.isEmpty {
-                     // logger.debug("DocumentParser: Creating result with sections")
-                     finalResult = ParseResult(text: text, navigationPoints: navigationPoints, title: title, figures: figures, figureImages: figureImages)
-                } else {
-                     let headings = HeadingDetector.createNavigationPoints(from: text)
-                     if !headings.isEmpty {
-                         finalResult = ParseResult(text: text, navigationPoints: headings, title: title, figures: figures, figureImages: figureImages)
-                     } else {
-                         // logger.debug("DocumentParser: Fallback to pages")
-                         let pages = PageChunker.createPages(from: text)
-                         finalResult = ParseResult(text: text, navigationPoints: pages, title: title, figures: figures, figureImages: figureImages)
-                     }
-                }
+                finalResult = ParseResult(text: text, navigationPoints: navigationPoints, title: title, figures: figures, figureImages: figureImages)
             } else {
                 logger.error("DocumentParser: Empty text!")
             }
@@ -176,7 +221,7 @@ struct DocumentParser {
                 options: [.documentType: NSAttributedString.DocumentType.rtf],
                 documentAttributes: nil
             )
-            return attributedString.string
+            return normalizeLineEndings(attributedString.string)
         } catch {
             logger.error("RTF parsing error: \(error.localizedDescription)")
             return nil

@@ -51,6 +51,7 @@ struct ChapterListView: View {
                                             ChapterRow(
                                                 point: point,
                                                 index: index,
+                                                isGroupHeader: isGroupHeader(at: index),
                                                 isCurrent: point.id == viewModel.currentNavigationPoint?.id,
                                                 progressInChapter: viewModel.currentNavigationPoint?.id == point.id 
                                                     ? point.progress(at: viewModel.currentIndex) 
@@ -158,6 +159,14 @@ struct ChapterListView: View {
         .presentationDetents([.medium, .large])
     }
     
+    /// An entry whose next entry is nested deeper ("PART I" before its
+    /// chapters) — shown as a section header rather than a readable chapter.
+    private func isGroupHeader(at index: Int) -> Bool {
+        let points = viewModel.navigationPoints
+        guard index + 1 < points.count else { return false }
+        return (points[index + 1].level ?? 1) > (points[index].level ?? 1)
+    }
+
     // MARK: - Theme Colors
     
     private var mutedTextColor: Color {
@@ -192,6 +201,7 @@ struct ChapterListView: View {
 private struct ChapterRow: View {
     let point: NavigationPoint
     let index: Int
+    var isGroupHeader: Bool = false
     let isCurrent: Bool
     let progressInChapter: Double
     let onTap: () -> Void
@@ -215,6 +225,39 @@ private struct ChapterRow: View {
     }
     
     var body: some View {
+        if isGroupHeader {
+            groupHeader
+        } else {
+            chapterRow
+        }
+    }
+
+    /// Section header for a group (Part / Book / Epilogue): title only, no
+    /// progress — its chapters below carry that.
+    private var groupHeader: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                Spacer().frame(width: 6)
+                if indentLevel > 0 {
+                    Spacer().frame(width: indentLevel)
+                }
+                Text(point.title)
+                    .font(.custom("EBGaramond-Regular", size: 15))
+                    .tracking(0.6)
+                    .foregroundColor(tertiaryTextColor)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private var chapterRow: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
                 // Current indicator
