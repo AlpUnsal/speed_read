@@ -424,6 +424,8 @@ struct RSVPView: View {
                             .buttonStyle(ScaleButtonStyle())
                         }
                         .modifier(ReadingBottomBarBackground(color: settings.backgroundColor))
+                        .frame(maxWidth: .infinity)
+                        .background { bottomBarBackground }
                         .opacity(showUI ? 1.0 : 0.0)
                         .animation(.easeOut(duration: 0.5), value: showUI)
                         .allowsHitTesting(showUI)
@@ -1192,7 +1194,12 @@ struct RSVPView: View {
                     .presentationBackground(settings.backgroundColor)
             }
             .sheet(isPresented: $showSettings) {
-                SettingsView(sessionMode: currentMode)
+                SettingsView(
+                    sessionMode: currentMode,
+                    previewWord: viewModel.words.indices.contains(viewModel.currentIndex)
+                        ? viewModel.words[viewModel.currentIndex]
+                        : viewModel.currentWord
+                )
                     .presentationDragIndicator(.visible)
                     .presentationBackground(settings.backgroundColor)
             }
@@ -1226,6 +1233,29 @@ struct RSVPView: View {
         } else {
             settings.backgroundColor
                 .ignoresSafeArea(edges: .top)
+        }
+    }
+
+    /// Mirror of `topBarBackground` for the reading-mode bottom capsule:
+    /// on iOS 26 text fades out beneath the glass pill and progress bar
+    /// instead of showing through around them. Earlier systems already get
+    /// an opaque band from `ReadingBottomBarBackground`.
+    @ViewBuilder
+    private var bottomBarBackground: some View {
+        if #available(iOS 26.0, *) {
+            LinearGradient(
+                stops: [
+                    .init(color: settings.backgroundColor.opacity(0), location: 0),
+                    .init(color: settings.backgroundColor, location: 0.45),
+                    .init(color: settings.backgroundColor, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .padding(.top, -16)
+            .ignoresSafeArea(edges: .bottom)
+        } else {
+            Color.clear
         }
     }
 

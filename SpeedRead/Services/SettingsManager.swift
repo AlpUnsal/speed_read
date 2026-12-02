@@ -26,6 +26,14 @@ enum ReaderMode: String, CaseIterable, Identifiable, Codable {
     case reading = "Reading"
 
     var id: String { rawValue }
+
+    /// Display name. The raw value is persisted, so it stays unchanged.
+    var label: String {
+        switch self {
+        case .rsvp: return "Speed"
+        case .reading: return "Normal"
+        }
+    }
 }
 
 enum SmartPacingIntensity: String, CaseIterable, Identifiable {
@@ -34,6 +42,15 @@ enum SmartPacingIntensity: String, CaseIterable, Identifiable {
     case strong = "Strong"
 
     var id: String { rawValue }
+
+    /// Display name. The raw value is persisted, so it stays unchanged.
+    var label: String {
+        switch self {
+        case .subtle: return "Low"
+        case .normal: return "Med"
+        case .strong: return "High"
+        }
+    }
 
     /// Scales the smart-pacing extras (rarity + length pauses). Tuned so
     /// normal is the comprehension sweet spot for names/new words; subtle
@@ -60,6 +77,22 @@ class SettingsManager: ObservableObject {
     @AppStorage("smartPacingIntensity") var smartPacingIntensity: SmartPacingIntensity = .normal
     
     // Available fonts - strictly curating to high quality reading fonts
+    /// Human-readable name for a font in `availableFonts`.
+    static func displayName(forFont font: String) -> String {
+        switch font {
+        case "EBGaramond-Regular": return "EB Garamond"
+        case "NewYork-Regular": return "New York"
+        case "TimesNewRomanPSMT": return "Times New Roman"
+        case "AvenirNext-Regular": return "Avenir Next"
+        case "HelveticaNeue-Light": return "Helvetica Neue Light"
+        default:
+            return font.replacingOccurrences(of: "-", with: " ")
+                .replacingOccurrences(of: "PSMT", with: "")
+                .replacingOccurrences(of: "Regular", with: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+    }
+
     let availableFonts = [
         "EBGaramond-Regular",
         "NewYork-Regular",
@@ -94,6 +127,11 @@ class SettingsManager: ObservableObject {
     // MARK: - Color Palette
     
     var backgroundColor: Color {
+        backgroundColor(for: theme)
+    }
+
+    /// Background of any theme, e.g. for the theme swatches in Settings.
+    func backgroundColor(for theme: AppTheme) -> Color {
         switch theme {
         case .black:
             return Color.black // Pure Black

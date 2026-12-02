@@ -7,6 +7,10 @@ struct WordDisplayView: View {
     var theme: AppTheme = .black // Default
     var animate: Bool = true
     var useAbsolutePositioning: Bool = true
+    /// Overrides the Focus Lines setting (nil = follow the setting).
+    var showsFocusLines: Bool? = nil
+    /// When false the anchor letter keeps its position but isn't colored.
+    var highlightsORP: Bool = true
     
     @ObservedObject var settings = SettingsManager.shared
     
@@ -42,7 +46,7 @@ struct WordDisplayView: View {
                     wordContent
                         .position(x: calculateXPosition(in: geometry), y: geometry.size.height / 2)
                     
-                    if settings.showORPEmphasisLines {
+                    if showsFocusLines ?? settings.showORPEmphasisLines {
                         let anchorX = geometry.size.width * 0.325
                         let centerY = geometry.size.height / 2
                         
@@ -84,7 +88,7 @@ struct WordDisplayView: View {
                 let isORP = (index == FontMetricsCache.orpIndex(for: word))
                 Text(String(character))
                     .font(.custom(fontName, size: fontSize))
-                    .foregroundColor(isORP ? highlightColor : textColor)
+                    .foregroundColor(isORP && highlightsORP ? highlightColor : textColor)
             }
         }
         .opacity((animate && !isVisible) ? 0 : 1)
