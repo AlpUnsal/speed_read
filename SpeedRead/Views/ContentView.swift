@@ -322,12 +322,9 @@ struct ContentView: View {
         // Show a loading indicator ideally, but for now we'll just download in the background
         Task {
             do {
-                let (data, response) = try await URLSession.shared.data(from: url)
-                guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
-                    print("Failed to download book")
-                    await MainActor.run { isProcessingDocument = false }
-                    return
-                }
+                // Falls back to the PGLAF mirror when gutenberg.org refuses
+                // (it rate-limits with long 503 blocks); non-200 throws.
+                let data = try await GutenbergMirror.data(from: url, timeout: 30)
                 
                 // Temporary file to let the parser try to parse it
                 let tempDir = FileManager.default.temporaryDirectory
@@ -352,8 +349,7 @@ struct ContentView: View {
                         
                         if let coverURL = coverURL {
                             Task.detached {
-                                if let (coverData, _) = try? await URLSession.shared.data(from: coverURL),
-                                   let coverImage = UIImage(data: coverData) {
+                                if let coverImage = await CoverImageCache.shared.image(for: coverURL) {
                                     ThumbnailManager.shared.saveManualThumbnail(image: coverImage, for: doc.id)
                                 }
                             }

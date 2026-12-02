@@ -135,6 +135,10 @@
 		AA00000011111111AAAB0004 /* ParagraphTextKitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAB0001 /* ParagraphTextKitView.swift */; };
 		AA00000011111111AAAC0002 /* ChapterRescanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAC0001 /* ChapterRescanner.swift */; };
 		AA00000011111111AAAD0002 /* LibraryManager+Rescan.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAD0001 /* LibraryManager+Rescan.swift */; };
+		AB0E0000111111110000C002 /* GutenbergCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0E0000111111110000C001 /* GutenbergCatalog.swift */; };
+		AB0E0000111111110000C003 /* GutenbergCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0E0000111111110000C001 /* GutenbergCatalog.swift */; };
+		AB0E0000111111110000C004 /* GutenbergCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0E0000111111110000C001 /* GutenbergCatalog.swift */; };
+		AB0E0000111111110000C012 /* explore_seed.json in Resources */ = {isa = PBXBuildFile; fileRef = AB0E0000111111110000C011 /* explore_seed.json */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -228,6 +232,8 @@
 		AA00000011111111AAAB0001 /* ParagraphTextKitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParagraphTextKitView.swift; sourceTree = "<group>"; };
 		AA00000011111111AAAC0001 /* ChapterRescanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterRescanner.swift; sourceTree = "<group>"; };
 		AA00000011111111AAAD0001 /* LibraryManager+Rescan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryManager+Rescan.swift"; sourceTree = "<group>"; };
+		AB0E0000111111110000C001 /* GutenbergCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GutenbergCatalog.swift; sourceTree = "<group>"; };
+		AB0E0000111111110000C011 /* explore_seed.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = explore_seed.json; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -404,6 +410,7 @@
 				5D72018A2F366F12003D07D8 /* OrientationManager.swift */,
 				5DC0A15B2F80000000000000 /* DeviceBookScanner.swift */,
 				5DE63D562F4A0E2A005E9F9A /* BookSearchService.swift */,
+				AB0E0000111111110000C001 /* GutenbergCatalog.swift */,
 				770000001111111100000018 /* ReadingDocument+Transferable.swift */,
 			);
 			path = Services;
@@ -415,6 +422,7 @@
 				770000001111111100000307 /* Fonts */,
 				77000000111111110000001D /* SampleText.swift */,
 				5DC0A15C2F80000000000000 /* en_zipf.txt */,
+				AB0E0000111111110000C011 /* explore_seed.json */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -567,6 +575,7 @@
 				77000000111111110000000A /* Assets.xcassets in Resources */,
 				77000000111111110000000B /* EBGaramond-Regular.ttf in Resources */,
 				5DC0A15C2F80000000000001 /* en_zipf.txt in Resources */,
+				AB0E0000111111110000C012 /* explore_seed.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -593,6 +602,7 @@
 				5D72018C2F366F13003D07D8 /* OrientationManager.swift in Sources */,
 				5DC0A15B2F80000000000003 /* DeviceBookScanner.swift in Sources */,
 				5DE63D592F4A0E2A005E9F9A /* BookSearchService.swift in Sources */,
+				AB0E0000111111110000C004 /* GutenbergCatalog.swift in Sources */,
 				5D58F2BF2F33ADDF00E08ACB /* EPUBParser.swift in Sources */,
 				5D58F2C02F33ADDF00E08ACB /* SettingsManager.swift in Sources */,
 				5D58F2E12F3638A000E08ACB /* PDFParsingService.swift in Sources */,
@@ -640,6 +650,7 @@
 				5D72018B2F366F13003D07D8 /* OrientationManager.swift in Sources */,
 				5DC0A15B2F80000000000002 /* DeviceBookScanner.swift in Sources */,
 				5DE63D582F4A0E2A005E9F9A /* BookSearchService.swift in Sources */,
+				AB0E0000111111110000C003 /* GutenbergCatalog.swift in Sources */,
 				5D58F2852F33ADB400E08ACB /* WordDisplayView.swift in Sources */,
 				5D58F2862F33ADB400E08ACB /* VerticalSlider.swift in Sources */,
 				5DE63D502F4A0C6A005E9F9A /* ExploreView.swift in Sources */,
@@ -701,6 +712,7 @@
 				770000001111111100000005 /* VerticalSlider.swift in Sources */,
 				5DC0A15B2F80000000000001 /* DeviceBookScanner.swift in Sources */,
 				5DE63D572F4A0E2A005E9F9A /* BookSearchService.swift in Sources */,
+				AB0E0000111111110000C002 /* GutenbergCatalog.swift in Sources */,
 				770000001111111100000006 /* DocumentPicker.swift in Sources */,
 				5DE63D532F4A0C79005E9F9A /* CustomTabBar.swift in Sources */,
 				770000001111111100000007 /* RSVPViewModel.swift in Sources */,

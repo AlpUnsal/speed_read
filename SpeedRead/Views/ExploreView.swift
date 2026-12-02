@@ -5,11 +5,11 @@ struct ExploreView: View {
     @StateObject private var searchService = BookSearchService()
     @ObservedObject var libraryManager = LibraryManager.shared
     @State private var searchText = ""
-    @State private var debounceTask: Task<Void, Never>?
+    @FocusState private var searchFocused: Bool
     @State private var pagerLocked = false
     @State private var pagerUnlockWork: DispatchWorkItem?
 
-    let genres = ["Fantasy", "Mystery", "Romance", "Philosophy", "History", "Horror"]
+    let genres = BookSearchService.genres
 
     var body: some View {
         ZStack {
@@ -31,10 +31,10 @@ struct ExploreView: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(settings.mutedTextColor)
 
-                    TextField("Search books, authors...", text: $searchText, onCommit: {
-                        debounceTask?.cancel()
-                        performSearch()
-                    })
+                    TextField("Search books, authors...", text: $searchText)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                    .focused($searchFocused)
                     .textFieldStyle(PlainTextFieldStyle())
                     .foregroundColor(settings.textColor)
                     .font(.custom("EBGaramond-Regular", size: 16))
@@ -42,7 +42,6 @@ struct ExploreView: View {
                     if !searchText.isEmpty {
                         Button(action: {
                             searchText = ""
-                            performSearch()
                         }) {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(settings.mutedTextColor)
@@ -62,39 +61,37 @@ struct ExploreView: View {
                 // Results Area
                 ZStack {
                     if isSearchMode {
-                        // Search mode: vertical list
-                        if searchService.isSearching {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: settings.accentColor))
-                                .scaleEffect(1.5)
-                        } else if let errorMessage = searchService.errorMessage {
-                            Text(errorMessage)
-                                .foregroundColor(.red)
-                                .multilineTextAlignment(.center)
-                                .padding()
-                        } else if searchService.searchResults.isEmpty {
-                            Text("No results found.")
-                                .font(.custom("EBGaramond-Regular", size: 16))
-                                .foregroundColor(settings.mutedTextColor)
-                        } else {
+                        // Search mode: vertical list. Previous results stay
+                        // on screen while the next query runs.
+                        if !searchService.searchResults.isEmpty {
                             ScrollView {
                                 searchResultsView
                             }
-                        }
-                    } else if searchService.genreBooks.isEmpty {
-                        // Initial load — no genres fetched yet
-                        VStack(spacing: 16) {
-                            Spacer()
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: settings.accentColor))
-                                .scaleEffect(1.2)
-                            Text("Loading books, this may take a moment...")
+                            .scrollDismissesKeyboard(.immediately)
+                        } else if searchService.isSearching {
+                            VStack(spacing: 14) {
+                                ProgressView()
+                                    .progressViewStyle(CircularProgressViewStyle(tint: settings.accentColor))
+                                Text("Searching…")
+                                    .font(.custom("EBGaramond-Regular", size: 16))
+                                    .foregroundColor(settings.mutedTextColor)
+                            }
+                        } else if let errorMessage = searchService.errorMessage {
+                            VStack(spacing: 14) {
+                                Text(errorMessage)
+                                    .font(.custom("EBGaramond-Regular", size: 16))
+                                    .foregroundColor(settings.mutedTextColor)
+                                    .multilineTextAlignment(.center)
+                                Button("Try Again") { searchService.retrySearch() }
+                                    .font(.custom("EBGaramond-Regular", size: 16))
+                                    .foregroundColor(settings.accentColor)
+                            }
+                            .padding(.horizontal, 32)
+                        } else {
+                            Text("No results found.")
                                 .font(.custom("EBGaramond-Regular", size: 16))
                                 .foregroundColor(settings.mutedTextColor)
-                                .multilineTextAlignment(.center)
-                            Spacer()
                         }
-                        .frame(maxWidth: .infinity)
                     } else {
                         // Browse mode: Netflix-style genre rows
                         ScrollView {
@@ -142,22 +139,19 @@ struct ExploreView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task {
-            if searchService.searchResults.isEmpty && !searchService.isSearching {
-                searchService.fetchPopularBooks()
-            }
+        .onAppear {
+            searchService.onAppear()
+        }
+        .onChange(of: searchFocused) { _, focused in
+            if focused { searchService.prepareCatalog() }
         }
         .onChange(of: searchText) { _, newValue in
-            debounceTask?.cancel()
-            if newValue.isEmpty {
-                performSearch()
-            } else {
-                debounceTask = Task {
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                    guard !Task.isCancelled else { return }
-                    performSearch()
-                }
-            }
+            searchService.setQuery(newValue)
+        }
+        .onChange(of: searchService.genreBooks.count) { _, _ in
+            // Warm the first few covers of every row.
+            let urls = genres.flatMap { (searchService.genreBooks[$0] ?? []).prefix(6).compactMap(\.coverURL) }
+            CoverImageCache.shared.prefetch(urls)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ResetExploreView"))) { _ in
             searchText = ""
@@ -167,6 +161,15 @@ struct ExploreView: View {
 
     // MARK: - Computed
 
+    private var downloadedTitles: Set<String> {
+        var titles = Set<String>()
+        for doc in libraryManager.documents {
+            titles.insert(doc.name)
+            if let original = doc.originalName { titles.insert(original) }
+        }
+        return titles
+    }
+
     private var isSearchMode: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -175,6 +178,7 @@ struct ExploreView: View {
 
     private func genreRow(_ genre: String) -> some View {
         let books = searchService.genreBooks[genre] ?? []
+        let downloaded = downloadedTitles
 
         return VStack(alignment: .leading, spacing: 14) {
             Text(genre)
@@ -182,22 +186,43 @@ struct ExploreView: View {
                 .foregroundColor(settings.textColor)
                 .padding(.horizontal, 24)
 
-            if books.isEmpty {
-                HStack {
-                    ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: settings.accentColor))
-                    Text("Loading...")
+            if books.isEmpty && searchService.failedGenres.contains(genre) {
+                HStack(spacing: 12) {
+                    Text("Couldn't load \(genre.lowercased()) books.")
                         .font(.custom("EBGaramond-Regular", size: 14))
                         .foregroundColor(settings.mutedTextColor)
+                    Button("Retry") { searchService.retry(genre: genre) }
+                        .font(.custom("EBGaramond-Regular", size: 14))
+                        .foregroundColor(settings.accentColor)
                 }
                 .padding(.horizontal, 24)
                 .frame(height: 195)
+            } else if books.isEmpty {
+                // Placeholder cards keep the layout stable while loading.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: 8) {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(settings.cardBackgroundColor)
+                                    .frame(width: 130, height: 195)
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(settings.cardBackgroundColor)
+                                    .frame(width: 100, height: 12)
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(settings.cardBackgroundColor)
+                                    .frame(width: 70, height: 10)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                }
+                .scrollDisabled(true)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 16) {
                         ForEach(books) { book in
-                            let isDownloaded = libraryManager.documents.contains(where: { $0.name == book.title || $0.originalName == book.title })
-                            NetflixBookCard(book: book, isDownloaded: isDownloaded) {
+                            NetflixBookCard(book: book, isDownloaded: downloaded.contains(book.title)) {
                                 downloadAndParse(book)
                             }
                         }
@@ -212,10 +237,10 @@ struct ExploreView: View {
     // MARK: - Search Results
 
     private var searchResultsView: some View {
-        LazyVStack(spacing: 12) {
+        let downloaded = downloadedTitles
+        return LazyVStack(spacing: 12) {
             ForEach(searchService.searchResults) { book in
-                let isDownloaded = libraryManager.documents.contains(where: { $0.name == book.title || $0.originalName == book.title })
-                ExploreBookRow(book: book, isDownloaded: isDownloaded, onDownload: {
+                ExploreBookRow(book: book, isDownloaded: downloaded.contains(book.title), onDownload: {
                     downloadAndParse(book)
                 })
             }
@@ -234,12 +259,6 @@ struct ExploreView: View {
             object: nil,
             userInfo: ["locked": locked]
         )
-    }
-
-    private func performSearch() {
-        if isSearchMode {
-            searchService.search(query: searchText)
-        }
     }
 
     private func downloadAndParse(_ book: GutenbergBook) {
@@ -366,29 +385,15 @@ struct NetflixBookCard: View {
         VStack(alignment: .leading, spacing: 8) {
             // Cover image
             ZStack(alignment: .topTrailing) {
-                if let coverURL = book.coverURL {
-                    AsyncImage(url: coverURL) { phase in
-                        if let image = phase.image {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 130, height: 195)
-                                .clipped()
-                        } else if phase.error != nil {
-                            fallbackCover
-                        } else {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(settings.cardBackgroundColor)
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .frame(width: 130, height: 195)
-                    .cornerRadius(8)
-                } else {
+                CoverImage(url: book.coverURL) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(settings.cardBackgroundColor)
+                } fallback: {
                     fallbackCover
                 }
+                .frame(width: 130, height: 195)
+                .clipped()
+                .cornerRadius(8)
 
                 if isDownloaded {
                     Image(systemName: "checkmark.circle.fill")
@@ -466,36 +471,20 @@ struct ExploreBookRow: View {
     var body: some View {
         HStack(spacing: 14) {
             // Cover Art
-            if let coverURL = book.coverURL {
-                AsyncImage(url: coverURL) { phase in
-                    if let image = phase.image {
-                        image
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 50, height: 75)
-                            .clipped()
-                    } else if phase.error != nil {
-                        fallbackCover
-                    } else {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(settings.cardBackgroundColor)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .stroke(settings.cardBorderColor.opacity(0.3), lineWidth: 1)
-                                )
-                            ProgressView()
-                                .scaleEffect(0.8)
-                        }
-                    }
-                }
-                .frame(width: 50, height: 75)
-                .cornerRadius(6)
-                .shadow(color: Color.black.opacity(0.1), radius: 3, x: 0, y: 2)
-            } else {
+            CoverImage(url: book.coverURL) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(settings.cardBackgroundColor)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(settings.cardBorderColor.opacity(0.3), lineWidth: 1)
+                    )
+            } fallback: {
                 fallbackCover
-                    .shadow(color: Color.black.opacity(0.1), radius: 3, x: 0, y: 2)
             }
+            .frame(width: 50, height: 75)
+            .clipped()
+            .cornerRadius(6)
+            .shadow(color: Color.black.opacity(0.1), radius: 3, x: 0, y: 2)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(book.title)
@@ -564,3 +553,4 @@ struct ExploreBookRow: View {
         .frame(width: 50, height: 75)
     }
 }
+
