@@ -15,6 +15,9 @@ struct ContentView: View {
     @State private var explorePagerLocked = false
     @State private var showFolderPicker = false
     @State private var showContentLoadError = false
+    // Plain @State (not @StateObject): the pager reports every frame while
+    // swiping, and only the tab bar should re-render for that.
+    @State private var pagerProgress = PagerProgress()
     @AppStorage("hasLaunchedBefore") private var hasLaunchedBefore = false
     @AppStorage("hasAddedSample") private var hasAddedSample = false
     
@@ -107,9 +110,10 @@ struct ContentView: View {
                     .background(
                         TabViewScrollDisabler(disabled: libraryManager.isDraggingDocument || explorePagerLocked)
                     )
+                    .background(PagerProgressObserver(pager: pagerProgress))
                     
                     // Custom Floating Liquid Glass Tab Bar
-                    CustomTabBar(selectedTab: $selectedTab, showDocumentPicker: $showDocumentPicker) {
+                    CustomTabBar(selectedTab: $selectedTab, showDocumentPicker: $showDocumentPicker, pager: pagerProgress) {
                         #if !APPEXTENSION
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         #endif
@@ -118,130 +122,47 @@ struct ContentView: View {
                 .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             if isProcessingDocument {
-                Color.black.opacity(0.4)
-                    .ignoresSafeArea()
-                
-                VStack(spacing: 20) {
+                VStack(spacing: 14) {
                     ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: settings.accentColor))
-                        .scaleEffect(1.5)
-                    
-                    Text("Downloading...")
-                        .font(.custom("EBGaramond-Regular", size: 18))
+                        .controlSize(.large)
+                        .tint(settings.textColor)
+                    Text("Downloading…")
+                        .font(.custom("EBGaramond-Regular", size: 17))
                         .foregroundColor(settings.textColor)
                 }
-                .padding(32)
-                .background(settings.cardBackgroundColor)
-                .cornerRadius(16)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(settings.cardBorderColor.opacity(0.5), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.15), radius: 10, x: 0, y: 5)
-            }
-            
-            if showDownloadActionPopup, let doc = newlyDownloadedDocument {
-                Color.black.opacity(0.4)
-                    .ignoresSafeArea()
-                    .onTapGesture {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                            showDownloadActionPopup = false
-                            newlyDownloadedDocument = nil
-                        }
-                    }
-                
-                VStack(spacing: 24) {
-                    VStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 40))
-                            .foregroundColor(settings.completedColor)
-                        
-                        Text("Download Complete")
-                            .font(.custom("EBGaramond-Regular", size: 24))
-                            .foregroundColor(settings.textColor)
-                            .multilineTextAlignment(.center)
-                        
-                        Text(doc.name)
-                            .font(.custom("EBGaramond-Regular", size: 16))
-                            .foregroundColor(settings.secondaryTextColor)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 16)
-                    }
-                    
-                    VStack(spacing: 12) {
-                        Button {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                showDownloadActionPopup = false
-                            }
-                            // Give popup time to dismiss
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                currentDocument = newlyDownloadedDocument
-                                withAnimation(.easeInOut(duration: 0.3)) {
-                                    isReading = true
-                                }
-                                newlyDownloadedDocument = nil
-                            }
-                        } label: {
-                            Text("Read Now")
-                                .font(.custom("EBGaramond-Regular", size: 18))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .background(settings.accentColor)
-                                .foregroundColor(.white)
-                                .cornerRadius(12)
-                        }
-                        
-                        Button {
-                            let docToAssign = newlyDownloadedDocument
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                showDownloadActionPopup = false
-                                newlyDownloadedDocument = nil
-                            }
-                            // Give popup time to dismiss
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                documentToAssignFolder = docToAssign
-                            }
-                        } label: {
-                            Text("Add to Folder")
-                                .font(.custom("EBGaramond-Regular", size: 18))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .background(settings.backgroundColor)
-                                .foregroundColor(settings.textColor)
-                                .cornerRadius(12)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .stroke(settings.cardBorderColor, lineWidth: 1)
-                                )
-                        }
-                        
-                        Button {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                showDownloadActionPopup = false
-                                newlyDownloadedDocument = nil
-                            }
-                        } label: {
-                            Text("Dismiss")
-                                .font(.custom("EBGaramond-Regular", size: 16))
-                                .foregroundColor(settings.mutedTextColor)
-                                .padding(.vertical, 8)
-                        }
-                    }
-                }
-                .padding(24)
-                .background(settings.cardBackgroundColor)
-                .cornerRadius(20)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20)
-                        .stroke(settings.cardBorderColor.opacity(0.3), lineWidth: 1)
-                )
-                .shadow(color: Color.black.opacity(0.15), radius: 15, x: 0, y: 8)
-                .padding(.horizontal, 40)
+                .padding(.horizontal, 32)
+                .padding(.vertical, 24)
+                .glassBackground(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
         }
         .preferredColorScheme(settings.theme.colorScheme)
+        .rescanStatusPresenter()
+        .alert(
+            "Added to Library",
+            isPresented: $showDownloadActionPopup,
+            presenting: newlyDownloadedDocument
+        ) { doc in
+            Button("Read Now") {
+                newlyDownloadedDocument = nil
+                currentDocument = doc
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    isReading = true
+                }
+            }
+            Button("Add to Folder") {
+                newlyDownloadedDocument = nil
+                // Let the alert finish dismissing before presenting the sheet.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    documentToAssignFolder = doc
+                }
+            }
+            Button("Not Now", role: .cancel) {
+                newlyDownloadedDocument = nil
+            }
+        } message: { doc in
+            Text(doc.name)
+        }
         .animation(.easeInOut(duration: 0.3), value: isReading)
         .animation(.easeInOut(duration: 0.2), value: isProcessingDocument)
         .sheet(isPresented: $showSettings) {

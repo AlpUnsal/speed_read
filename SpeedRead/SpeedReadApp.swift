@@ -14,6 +14,7 @@ struct AxiloApp: App {
     init() {
         #if DEBUG
         ParserDumpHarness.runIfRequested()
+        RescanHarness.runIfRequested()
         #endif
     }
 
@@ -84,6 +85,94 @@ enum ParserDumpHarness {
             }
         }
         exit(0)
+    }
+}
+
+/// Upgrade test for "Re-scan Chapters" on an existing library.
+/// SIMCTL_CHILD_AXILO_RESCAN_ALL=1 → re-scan every book, then re-scan again
+/// (must be a no-op), write Documents/rescan_report.json, exit.
+/// SIMCTL_CHILD_AXILO_VERIFY=1 → after a normal launch (checkpoint merge +
+/// stale-file pruning), dump positions and content files, exit.
+enum RescanHarness {
+    static func runIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        if env["AXILO_RESCAN_ALL"] == "1" { rescanAll() }
+        if env["AXILO_VERIFY"] == "1" { verify() }
+    }
+
+    private static func words(_ id: UUID) -> [String] {
+        guard let text = LibraryManager.shared.loadContent(for: id) else { return [] }
+        return TextTokenizer.tokenizeParagraphs(text).words
+    }
+
+    private static func norm(_ s: String) -> String {
+        s.lowercased().filter { $0.isLetter || $0.isNumber || $0 == " " }
+    }
+
+    private static func rescanAll() {
+        let lm = LibraryManager.shared
+        var report: [[String: Any]] = []
+        for doc in lm.documents.sorted(by: { $0.name < $1.name }) {
+            let oldWords = words(doc.id)
+            let before = ChapterRescanner.snippet(oldWords, at: doc.currentWordIndex)
+            let oldHistory = doc.positionHistory.map { ChapterRescanner.snippet(oldWords, at: $0.wordIndex) }
+            let start = Date()
+            let (outcome, plan) = lm.rescanChaptersNow(documentId: doc.id)
+            let seconds = Date().timeIntervalSince(start)
+            guard let after = lm.documents.first(where: { $0.id == doc.id }) else { continue }
+            let newWords = words(doc.id)
+            let afterSnippet = ChapterRescanner.snippet(newWords, at: after.currentWordIndex)
+            let newHistory = after.positionHistory.map { ChapterRescanner.snippet(newWords, at: $0.wordIndex) }
+            let second = lm.rescanChaptersNow(documentId: doc.id).outcome
+            report.append([
+                "name": doc.name,
+                "outcome": "\(outcome)",
+                "secondPass": "\(second)",
+                "seconds": (seconds * 10).rounded() / 10,
+                "usedOriginalFile": plan?.usedOriginalFile ?? false,
+                "revision": after.contentRevision ?? 0,
+                "index": "\(doc.currentWordIndex)/\(doc.totalWords) -> \(after.currentWordIndex)/\(after.totalWords)",
+                "contentWordsMatch": newWords.count == after.totalWords,
+                "before": before,
+                "after": afterSnippet,
+                "samePlace": norm(before) == norm(afterSnippet),
+                "historySame": zip(oldHistory, newHistory).map { norm($0) == norm($1) },
+                "historyCount": "\(doc.positionHistory.count) -> \(after.positionHistory.count)",
+                "chapters": "\(doc.navigationPoints.count) -> \(after.navigationPoints.count)",
+                "oldTitles": doc.navigationPoints.prefix(6).map(\.title),
+                "newTitles": after.navigationPoints.prefix(8).map { "\(String(repeating: "  ", count: max(0, ($0.level ?? 1) - 1)))\($0.title)" }
+            ])
+        }
+        write(report, "rescan_report.json")
+        exit(0)
+    }
+
+    private static func verify() {
+        let lm = LibraryManager.shared
+        let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.alpunsal.axilo")!
+            .appendingPathComponent("Content")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        let report: [[String: Any]] = lm.documents.sorted(by: { $0.name < $1.name }).map { doc in
+            let w = words(doc.id)
+            return [
+                "name": doc.name,
+                "index": "\(doc.currentWordIndex)/\(doc.totalWords)",
+                "contentWordsMatch": w.count == doc.totalWords,
+                "revision": doc.contentRevision ?? 0,
+                "files": files.filter { $0.hasPrefix(doc.id.uuidString) }.sorted(),
+                "at": ChapterRescanner.snippet(w, at: doc.currentWordIndex)
+            ]
+        }
+        write(report, "verify_report.json")
+        exit(0)
+    }
+
+    private static func write(_ report: [[String: Any]], _ name: String) {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: url)
+        }
+        print("RESCAN HARNESS wrote \(url.path)")
     }
 }
 #endif

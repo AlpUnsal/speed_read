@@ -205,7 +205,7 @@ struct RSVPView: View {
                             }
                         }
                         .font(.custom("EBGaramond-Regular", size: 16))
-                        .foregroundColor(Color(hex: "555555"))
+                        .foregroundColor(chromeIconColor)
                         .lineLimit(1)
                         .padding(.horizontal, topBarTrailingWidth + 4)
 
@@ -213,9 +213,12 @@ struct RSVPView: View {
                             Button(action: { saveProgressAndExit() }) {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(Color(hex: "555555"))
-                                    .padding(12)
+                                    .foregroundColor(chromeIconColor)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
                             }
+                            .glassBackground(in: Circle(), interactive: true, legacyMaterial: false)
+                            .padding(.leading, chromeEdgeInset)
 
                             Spacer()
 
@@ -229,8 +232,9 @@ struct RSVPView: View {
                                     }) {
                                         Text("Skip")
                                             .font(.custom("EBGaramond-Regular", size: 15))
-                                            .foregroundColor(Color(hex: "555555"))
-                                            .padding(12)
+                                            .foregroundColor(chromeIconColor)
+                                            .padding(.horizontal, 10)
+                                            .frame(height: 44)
                                     }
                                 }
 
@@ -240,8 +244,8 @@ struct RSVPView: View {
                                     Button(action: { toggleMode() }) {
                                         Image(systemName: currentMode == .reading ? "text.word.spacing" : "text.alignleft")
                                             .font(.system(size: 20, weight: .light))
-                                            .foregroundColor(Color(hex: "555555"))
-                                            .padding(12)
+                                            .foregroundColor(chromeIconColor)
+                                            .frame(width: 44, height: 44)
                                     }
                                 }
 
@@ -254,8 +258,8 @@ struct RSVPView: View {
                                 }) {
                                     Image(systemName: "gearshape")
                                         .font(.system(size: 20, weight: .light))
-                                        .foregroundColor(Color(hex: "555555"))
-                                        .padding(12)
+                                        .foregroundColor(chromeIconColor)
+                                        .frame(width: 44, height: 44)
                                 }
 
                                 // Restart button
@@ -272,10 +276,13 @@ struct RSVPView: View {
                                 }) {
                                     Image(systemName: "arrow.counterclockwise")
                                         .font(.system(size: 20, weight: .light))
-                                        .foregroundColor(Color(hex: "555555"))
-                                        .padding(12)
+                                        .foregroundColor(chromeIconColor)
+                                        .frame(width: 44, height: 44)
                                 }
                             }
+                            .padding(.horizontal, chromeGroupPadding)
+                            .glassBackground(in: Capsule(), interactive: true, legacyMaterial: false)
+                            .padding(.trailing, chromeEdgeInset)
                             // The progress title reserves this width on both
                             // sides, so it can never run under the icons.
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
@@ -286,7 +293,7 @@ struct RSVPView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 4)
                     .frame(maxWidth: .infinity)
-                    .background(currentMode == .reading ? settings.backgroundColor : Color.clear)
+                    .background { topBarBackground }
                     .opacity(showUI ? 1.0 : 0.0)
                     .animation(.easeOut(duration: 0.5), value: showUI)
                     .allowsHitTesting(showUI)
@@ -296,7 +303,7 @@ struct RSVPView: View {
                     // Bottom controls - [Sections] [◀10] [Play/Pause] [10▶] [Search]
                     // Only show in RSVP mode (not reading mode)
                     if currentMode != .reading {
-                        HStack(spacing: 24) {
+                        HStack(spacing: chromeBottomSpacing) {
                             // Sections button (opens chapter/heading list)
                             Button(action: {
                                 viewModel.pause()
@@ -306,7 +313,7 @@ struct RSVPView: View {
                             }) {
                                 Image(systemName: "list.bullet")
                                     .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(Color(hex: "555555"))
+                                    .foregroundColor(chromeIconColor)
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
@@ -323,7 +330,7 @@ struct RSVPView: View {
                             }) {
                                 Image(systemName: "gobackward.10")
                                 .font(.system(size: 20, weight: .light))
-                                .foregroundColor(Color(hex: "555555"))
+                                .foregroundColor(chromeIconColor)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                             }
@@ -338,7 +345,7 @@ struct RSVPView: View {
                             }) {
                                 Image(systemName: viewModel.isPlaying ? "pause" : "play.fill")
                                     .font(.system(size: 24, weight: .light))
-                                    .foregroundColor(Color(hex: "777777"))
+                                    .foregroundColor(chromeIconColor)
                                     .frame(width: 60, height: 60)
                                     .contentShape(Rectangle())
                             }
@@ -355,7 +362,7 @@ struct RSVPView: View {
                             }) {
                                 Image(systemName: "goforward.10")
                                     .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(Color(hex: "555555"))
+                                    .foregroundColor(chromeIconColor)
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
@@ -370,20 +377,22 @@ struct RSVPView: View {
                             }) {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(Color(hex: "555555"))
+                                    .foregroundColor(chromeIconColor)
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(ScaleButtonStyle())
 
                         }
+                        .padding(.horizontal, chromeGroupPadding * 4)
+                        .glassBackground(in: Capsule(), legacyMaterial: false)
                         .padding(.bottom, 20)
                         .opacity(showUI ? 1.0 : 0.0)
                         .animation(.easeOut(duration: 0.5), value: showUI)
                         .allowsHitTesting(showUI)
                     } else {
                         // Controls for reading mode - [Sections] [Search]
-                        HStack(spacing: 40) {
+                        HStack(spacing: chromeReadingSpacing) {
                             // Sections button
                             Button(action: {
                                 viewModel.pause()
@@ -393,7 +402,7 @@ struct RSVPView: View {
                             }) {
                                 Image(systemName: "list.bullet")
                                     .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(Color(hex: "555555"))
+                                    .foregroundColor(chromeIconColor)
                                     .frame(width: 50, height: 50)
                                     .contentShape(Rectangle())
                             }
@@ -408,16 +417,13 @@ struct RSVPView: View {
                             }) {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(Color(hex: "555555"))
+                                    .foregroundColor(chromeIconColor)
                                     .frame(width: 50, height: 50)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(ScaleButtonStyle())
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 24)
-                        .padding(.top, 8)
-                        .background(settings.backgroundColor)
+                        .modifier(ReadingBottomBarBackground(color: settings.backgroundColor))
                         .opacity(showUI ? 1.0 : 0.0)
                         .animation(.easeOut(duration: 0.5), value: showUI)
                         .allowsHitTesting(showUI)
@@ -510,7 +516,7 @@ struct RSVPView: View {
                     }
                     
                     // Initial hint (fades away after first swipe)
-                    if showSpeedHint {
+                    if showSpeedHint && currentMode != .reading {
                         let isFigureVisible = showFigureViewer && !showFigureExpanded
                         VStack(spacing: 8) {
                             Image(systemName: "arrow.up.and.down")
@@ -525,7 +531,7 @@ struct RSVPView: View {
                     }
                     
                     // Context Peek Hint (Left side)
-                    if showContextPeekHint {
+                    if showContextPeekHint && currentMode != .reading {
                         let isFigureVisible = showFigureViewer && !showFigureExpanded
                         VStack(spacing: 8) {
                             Image(systemName: "arrow.up.and.down")
@@ -1196,6 +1202,63 @@ struct RSVPView: View {
         }
     }
     
+    // MARK: - Chrome styling
+
+    /// Reading mode needs the top chrome separated from scrolling text. On
+    /// iOS 26 a fade (like the system scroll-edge effect) keeps the glass
+    /// buttons floating; earlier systems keep the opaque band.
+    @ViewBuilder
+    private var topBarBackground: some View {
+        if currentMode != .reading {
+            Color.clear
+        } else if #available(iOS 26.0, *) {
+            LinearGradient(
+                stops: [
+                    .init(color: settings.backgroundColor, location: 0),
+                    .init(color: settings.backgroundColor, location: 0.55),
+                    .init(color: settings.backgroundColor.opacity(0), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .padding(.bottom, -16)
+            .ignoresSafeArea(edges: .top)
+        } else {
+            settings.backgroundColor
+                .ignoresSafeArea(edges: .top)
+        }
+    }
+
+    /// Icon colour for reader chrome. On iOS 26 the icons sit on glass, so
+    /// they follow the theme's secondary text colour for contrast in dark
+    /// themes; earlier systems keep the original flat grey.
+    private var chromeIconColor: Color {
+        if #available(iOS 26.0, *) { return settings.secondaryTextColor }
+        return Color(hex: "555555")
+    }
+
+    /// Glass needs a little breathing room from the screen edge and between
+    /// grouped icons; the pre-glass layout had neither.
+    private var chromeEdgeInset: CGFloat {
+        if #available(iOS 26.0, *) { return 12 }
+        return 0
+    }
+
+    private var chromeGroupPadding: CGFloat {
+        if #available(iOS 26.0, *) { return 4 }
+        return 0
+    }
+
+    private var chromeBottomSpacing: CGFloat {
+        if #available(iOS 26.0, *) { return 14 }
+        return 24
+    }
+
+    private var chromeReadingSpacing: CGFloat {
+        if #available(iOS 26.0, *) { return 16 }
+        return 40
+    }
+
     private func saveProgress() {
         if let docId = documentId {
             // If the text hasn't finished loading yet (words is empty), fall back
@@ -1631,4 +1694,26 @@ struct ScaleButtonStyle: ButtonStyle {
         initialWPM: 300,
         onExit: {}
     )
+}
+
+
+/// Reading-mode bottom controls: a floating glass capsule on iOS 26 (text
+/// scrolls beneath it), the original full-width opaque band before that.
+private struct ReadingBottomBarBackground: ViewModifier {
+    let color: Color
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .padding(.horizontal, 12)
+                .glassBackground(in: Capsule())
+                .padding(.bottom, 20)
+        } else {
+            content
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 24)
+                .padding(.top, 8)
+                .background(color)
+        }
+    }
 }

@@ -11,7 +11,7 @@ struct SettingsView: View {
     var sessionMode: ReaderMode? = nil
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ZStack {
                 settings.backgroundColor
                     .ignoresSafeArea()
@@ -336,17 +336,16 @@ struct SettingsView: View {
                     .padding(20)
                 }
             }
-            .navigationBarTitle("Settings", displayMode: .inline)
-            .navigationBarItems(trailing: Button(action: {
-                presentationMode.wrappedValue.dismiss()
-            }) {
-                Text("Done")
-                    .font(.custom("EBGaramond-Regular", size: 16))
-                    .foregroundColor(settings.accentColor)
-            })
-            
-            // Re-apply navigation bar styling for aesthetic blending
-            .toolbarBackground(settings.backgroundColor, for: .navigationBar)
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    SheetCloseButton {
+                        presentationMode.wrappedValue.dismiss()
+                    }
+                }
+            }
+            .legacyNavigationBarBackground(settings.backgroundColor)
         }
         .preferredColorScheme(settings.theme.colorScheme)
         .accentColor(settings.accentColor)

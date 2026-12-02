@@ -20,6 +20,11 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
     var positionHistory: [PositionSnapshot] // Recent jump departures / reading checkpoints
     var readerMode: ReaderMode? // Per-document override; nil = use SettingsManager default
     var rarityFamiliarity: [String: Int]? // Smart pacing: per-word sighting counts for rare words
+    /// Which content file holds the text: nil/0 = "<id>.txt", n = "<id>.r<n>.txt".
+    /// A chapter re-scan that changes the text writes a NEW revision file and
+    /// only then points the library at it, so a crash mid-rescan can never
+    /// leave word indices pointing into the wrong text.
+    var contentRevision: Int?
 
     // Used ONLY during migration from old JSON format, ignored during encoding
     var migrationContent: String?
@@ -96,7 +101,7 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
     }
     
     enum CodingKeys: String, CodingKey {
-        case id, name, originalName, excerpt, currentWordIndex, totalWords, lastReadDate, wordsPerMinute, sourceBookmark, navigationPoints, figureAnnotations, folderId, hasBeenOpened, hiddenFromRecents, positionHistory, readerMode, rarityFamiliarity
+        case id, name, originalName, excerpt, currentWordIndex, totalWords, lastReadDate, wordsPerMinute, sourceBookmark, navigationPoints, figureAnnotations, folderId, hasBeenOpened, hiddenFromRecents, positionHistory, readerMode, rarityFamiliarity, contentRevision
         // migrationContent is intentionally omitted so it doesn't get saved back to JSON
     }
     
@@ -147,6 +152,9 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
 
         // Decode smart-pacing familiarity (nil for old documents)
         rarityFamiliarity = try? container.decodeIfPresent([String: Int].self, forKey: .rarityFamiliarity)
+
+        // Content file revision (nil for documents never re-scanned)
+        contentRevision = try? container.decodeIfPresent(Int.self, forKey: .contentRevision)
         
         // Migration support: decode old 'content' key using a dynamic coding key
         let dynamicContainer = try decoder.container(keyedBy: DynamicCodingKeys.self)
@@ -246,13 +254,21 @@ class LibraryManager: ObservableObject {
     
     /// Tracks if the user is currently dragging a document (used to disable tab-swiping)
     @Published var isDraggingDocument: Bool = false
+
+    /// Progress/result of a "Re-scan Chapters" request, shown by ContentView.
+    @Published var rescanStatus: RescanStatus?
+
+    enum RescanStatus: Equatable {
+        case running(name: String)
+        case finished(title: String, message: String)
+    }
     
     private let storageKey = "SpeedReadLibrary"
     private let appGroupIdentifier = "group.com.alpunsal.axilo"
     
     // Background saving queue & debouncer
-    private let saveQueue = DispatchQueue(label: "com.alpunsal.axilo.librarySaveQueue", qos: .background)
-    private var saveWorkItem: DispatchWorkItem?
+    let saveQueue = DispatchQueue(label: "com.alpunsal.axilo.librarySaveQueue", qos: .background)
+    var saveWorkItem: DispatchWorkItem?
     
     private init() {
         refresh()
@@ -413,7 +429,7 @@ class LibraryManager: ObservableObject {
     
     // MARK: - Persistence
     
-    private var libraryFileURL: URL? {
+    var libraryFileURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)?
             .appendingPathComponent("library.json")
     }
@@ -428,7 +444,7 @@ class LibraryManager: ObservableObject {
             .appendingPathComponent("folders.json")
     }
     
-    private var checkpointFileURL: URL? {
+    var checkpointFileURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)?
             .appendingPathComponent("library_checkpoint.json")
     }
@@ -449,9 +465,21 @@ class LibraryManager: ObservableObject {
     
     // MARK: - Content Management
     
+    /// Content file for a document's text. Revision 0/nil is the original
+    /// "<id>.txt"; re-scans that change the text write "<id>.r<n>.txt".
+    func contentFileURL(for documentId: UUID, revision: Int? = nil) -> URL? {
+        guard let dir = contentDirectoryURL else { return nil }
+        let rev = revision ?? currentContentRevision(for: documentId)
+        let name = rev > 0 ? "\(documentId.uuidString).r\(rev).txt" : "\(documentId.uuidString).txt"
+        return dir.appendingPathComponent(name)
+    }
+
+    private func currentContentRevision(for documentId: UUID) -> Int {
+        documents.first(where: { $0.id == documentId })?.contentRevision ?? 0
+    }
+
     func saveContent(_ content: String, for documentId: UUID) {
-        guard let dir = contentDirectoryURL else { return }
-        let fileURL = dir.appendingPathComponent("\(documentId.uuidString).txt")
+        guard let fileURL = contentFileURL(for: documentId) else { return }
         do {
             try content.write(to: fileURL, atomically: true, encoding: .utf8)
         } catch {
@@ -460,8 +488,7 @@ class LibraryManager: ObservableObject {
     }
     
     func loadContent(for documentId: UUID) -> String? {
-        guard let dir = contentDirectoryURL else { return nil }
-        let fileURL = dir.appendingPathComponent("\(documentId.uuidString).txt")
+        guard let fileURL = contentFileURL(for: documentId) else { return nil }
         do {
             return try String(contentsOf: fileURL, encoding: .utf8)
         } catch {
@@ -470,10 +497,40 @@ class LibraryManager: ObservableObject {
         }
     }
     
+    /// Removes every content file (all revisions) for a document.
     private func deleteContent(for documentId: UUID) {
-        guard let dir = contentDirectoryURL else { return }
-        let fileURL = dir.appendingPathComponent("\(documentId.uuidString).txt")
-        try? FileManager.default.removeItem(at: fileURL)
+        guard let dir = contentDirectoryURL,
+              let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
+        let prefix = documentId.uuidString + "."
+        for file in files where file.hasPrefix(prefix) && file.hasSuffix(".txt") {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(file))
+        }
+    }
+
+    /// Deletes content files left behind by a re-scan: the superseded
+    /// revision (kept until the next launch as a safety net) or a new
+    /// revision written by a re-scan that never committed. Only touches
+    /// files of documents in the library, and never the current revision.
+    private func pruneStaleContentRevisions() {
+        guard let dir = contentDirectoryURL,
+              let files = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
+        let revisions = Dictionary(documents.map { ($0.id.uuidString, $0.contentRevision ?? 0) },
+                                   uniquingKeysWith: { a, _ in a })
+        for file in files where file.hasSuffix(".txt") {
+            let parts = file.dropLast(4).split(separator: ".")
+            guard let idPart = parts.first, let current = revisions[String(idPart)] else { continue }
+            let fileRevision: Int
+            if parts.count == 1 {
+                fileRevision = 0
+            } else if parts.count == 2, parts[1].hasPrefix("r"), let n = Int(parts[1].dropFirst()) {
+                fileRevision = n
+            } else {
+                continue
+            }
+            if fileRevision != current {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(file))
+            }
+        }
     }
     
     // MARK: - Figure Storage
@@ -614,7 +671,7 @@ class LibraryManager: ObservableObject {
     }
     
     /// Load all stored progress checkpoints from disk.
-    private func loadProgressCheckpoints() -> [ProgressCheckpoint] {
+    func loadProgressCheckpoints() -> [ProgressCheckpoint] {
         guard let url = checkpointFileURL,
               let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode([ProgressCheckpoint].self, from: data)
@@ -701,7 +758,10 @@ class LibraryManager: ObservableObject {
             saveDocuments()
         }
 
-        // 6. Process Shared Inbox (Merge new items from Share Extension)
+        // 6. Drop content files superseded by (or orphaned from) a re-scan
+        pruneStaleContentRevisions()
+
+        // 7. Process Shared Inbox (Merge new items from Share Extension)
         processSharedInbox()
     }
     

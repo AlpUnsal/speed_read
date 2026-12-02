@@ -77,6 +77,34 @@ struct DocumentParser {
     /// when the format supplied none.
     /// - keepNavigationAsIs: DOCX headings come from real heading styles and
     ///   may legitimately be short — don't merge or reshape them.
+    /// Re-runs the current chapter pipeline on a book's *stored* text, for
+    /// books imported by an older version whose original file is no longer
+    /// reachable. The source format isn't stored, so it is inferred from the
+    /// old navigation: `.section` entries only ever came from PDF outlines,
+    /// `.chapter` from EPUB TOCs; `.heading` came from the old heuristic
+    /// detector (or DOCX styles) and `.page` from the word-count fallback.
+    static func reprocessStoredText(_ storedText: String, navigationPoints old: [NavigationPoint]) -> ParseResult {
+        // Older TXT imports kept CRLF line endings, which hide paragraph
+        // breaks from the Gutenberg stripper and heading detector. Only
+        // whitespace changes; callers remap positions by matching words.
+        let text = normalizeLineEndings(storedText)
+        let structural = old.filter { $0.type == .chapter || $0.type == .section }
+        if !structural.isEmpty {
+            let isPDF = structural.contains { $0.type == .section }
+            return cleanUp(ParseResult(text: text, navigationPoints: old, title: nil), isPDF: isPDF)
+        }
+        // Headings from the old detector are what this is meant to improve,
+        // so detect afresh; keep the old headings (normalized) only when the
+        // new detector finds nothing better (e.g. DOCX heading styles).
+        let fresh = cleanUp(ParseResult(text: text, navigationPoints: [], title: nil), isPDF: false)
+        let freshHasChapters = fresh.navigationPoints.filter { $0.type != .page }.count >= 2
+        let oldHeadings = old.filter { $0.type == .heading }
+        if freshHasChapters || oldHeadings.isEmpty {
+            return fresh
+        }
+        return cleanUp(ParseResult(text: text, navigationPoints: oldHeadings, title: nil), isPDF: false)
+    }
+
     private static func cleanUp(_ raw: ParseResult, isPDF: Bool, keepNavigationAsIs: Bool = false) -> ParseResult {
         var text = raw.text
         var points = raw.navigationPoints.filter { $0.type != .page }

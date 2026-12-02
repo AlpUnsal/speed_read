@@ -99,14 +99,8 @@ struct InboxView: View {
                     }
                 }
 
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(action: {
-                        isPresented = false
-                    }) {
-                        Text("Done")
-                            .font(.custom("EBGaramond-Regular", size: 16))
-                            .foregroundColor(settings.accentColor)
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    SheetCloseButton { isPresented = false }
                 }
             }
             .sheet(item: Binding<FolderSelectionItem?>(
@@ -363,43 +357,32 @@ struct FolderSelectionView: View {
             .navigationTitle("Move to Folder")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") {
+                ToolbarItem(placement: .topBarLeading) {
+                    SheetCloseButton(title: "Cancel") {
                         onCancel()
                         dismiss()
                     }
-                    .font(.custom("EBGaramond-Regular", size: 16))
-                    .foregroundColor(settings.mutedTextColor)
                 }
             }
             
-            // Custom Overhead Popups
-            if showNewFolderAlert {
-                CustomAlertView(
-                    title: "New Folder",
-                    text: $newFolderName,
-                    placeholder: "Folder name",
-                    saveTitle: "Create",
-                    onCancel: {
-                        withAnimation {
-                            showNewFolderAlert = false
-                            newFolderName = ""
-                        }
-                    },
-                    onSave: {
-                        if !newFolderName.trimmingCharacters(in: .whitespaces).isEmpty {
-                            let folder = libraryManager.createFolder(name: newFolderName.trimmingCharacters(in: .whitespaces))
-                            onSelect(folder)
-                            dismiss()
-                        }
-                        withAnimation {
-                            showNewFolderAlert = false
-                            newFolderName = ""
-                        }
-                    }
-                )
-            }
         }
+        .textFieldAlert(
+            "New Folder",
+            isPresented: $showNewFolderAlert,
+            text: $newFolderName,
+            placeholder: "Folder name",
+            actionTitle: "Create",
+            onSave: {
+                let name = newFolderName.trimmingCharacters(in: .whitespaces)
+                newFolderName = ""
+                if !name.isEmpty {
+                    let folder = libraryManager.createFolder(name: name)
+                    onSelect(folder)
+                    dismiss()
+                }
+            },
+            onCancel: { newFolderName = "" }
+        )
     }
 
     // MARK: - Row Components

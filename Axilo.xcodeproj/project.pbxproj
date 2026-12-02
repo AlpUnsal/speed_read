@@ -133,6 +133,8 @@
 		AA00000011111111AAAB0002 /* ParagraphTextKitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAB0001 /* ParagraphTextKitView.swift */; };
 		AA00000011111111AAAB0003 /* ParagraphTextKitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAB0001 /* ParagraphTextKitView.swift */; };
 		AA00000011111111AAAB0004 /* ParagraphTextKitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAB0001 /* ParagraphTextKitView.swift */; };
+		AA00000011111111AAAC0002 /* ChapterRescanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAC0001 /* ChapterRescanner.swift */; };
+		AA00000011111111AAAD0002 /* LibraryManager+Rescan.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000011111111AAAD0001 /* LibraryManager+Rescan.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -224,6 +226,8 @@
 		770000001111111100000100 /* Axilo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Axilo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00000011111111AAAA0001 /* NormalReadingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NormalReadingView.swift; sourceTree = "<group>"; };
 		AA00000011111111AAAB0001 /* ParagraphTextKitView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParagraphTextKitView.swift; sourceTree = "<group>"; };
+		AA00000011111111AAAC0001 /* ChapterRescanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterRescanner.swift; sourceTree = "<group>"; };
+		AA00000011111111AAAD0001 /* LibraryManager+Rescan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "LibraryManager+Rescan.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -389,6 +393,8 @@
 				5D58F2A52F33ADDF00E08ACB /* HTMLHelper.swift */,
 				5D58F2A62F33ADDF00E08ACB /* LibraryManager.swift */,
 				5D58F2A72F33ADDF00E08ACB /* PageChunker.swift */,
+				AA00000011111111AAAD0001 /* LibraryManager+Rescan.swift */,
+				AA00000011111111AAAC0001 /* ChapterRescanner.swift */,
 				5D58F2A82F33ADDF00E08ACB /* SettingsManager.swift */,
 				5D58F2A92F33ADDF00E08ACB /* TextTokenizer.swift */,
 				5D58F2AA2F33ADDF00E08ACB /* ThumbnailManager.swift */,
@@ -664,6 +670,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				770000001111111100000001 /* SpeedReadApp.swift in Sources */,
+				AA00000011111111AAAD0002 /* LibraryManager+Rescan.swift in Sources */,
+				AA00000011111111AAAC0002 /* ChapterRescanner.swift in Sources */,
 				5D58F2AC2F33ADDF00E08ACB /* PageChunker.swift in Sources */,
 				5D58F2AD2F33ADDF00E08ACB /* LibraryManager.swift in Sources */,
 				5D58F2DC2F33B65500E08ACB /* HeadingDetector.swift in Sources */,

@@ -124,13 +124,17 @@ struct FolderDetailView: View {
             .navigationTitle(folderName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(action: { dismiss() }) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left")
-                            Text("Library")
+                ToolbarItem(placement: .topBarLeading) {
+                    if #available(iOS 26.0, *) {
+                        Button(role: .close) { dismiss() }
+                    } else {
+                        Button(action: { dismiss() }) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.left")
+                                Text("Library")
+                            }
+                            .foregroundColor(settings.accentColor)
                         }
-                        .foregroundColor(settings.accentColor)
                     }
                 }
 
@@ -179,29 +183,23 @@ struct FolderDetailView: View {
                 .presentationBackground(settings.backgroundColor)
             }
             
-            // Custom Overhead Popups
-            if documentToRename != nil {
-                CustomAlertView(
-                    title: "Rename Document",
-                    text: $newDocumentName,
-                    placeholder: "Document name",
-                    saveTitle: "Save",
-                    onCancel: {
-                        withAnimation {
-                            documentToRename = nil
-                        }
-                    },
-                    onSave: {
-                        if let doc = documentToRename, !newDocumentName.trimmingCharacters(in: .whitespaces).isEmpty {
-                            libraryManager.renameDocument(id: doc.id, newName: newDocumentName.trimmingCharacters(in: .whitespaces))
-                        }
-                        withAnimation {
-                            documentToRename = nil
-                        }
-                    }
-                )
-            }
         }
+        .textFieldAlert(
+            "Rename Document",
+            isPresented: Binding(
+                get: { documentToRename != nil },
+                set: { if !$0 { documentToRename = nil } }
+            ),
+            text: $newDocumentName,
+            placeholder: "Document name",
+            actionTitle: "Save",
+            onSave: {
+                if let doc = documentToRename, !newDocumentName.trimmingCharacters(in: .whitespaces).isEmpty {
+                    libraryManager.renameDocument(id: doc.id, newName: newDocumentName.trimmingCharacters(in: .whitespaces))
+                }
+                documentToRename = nil
+            }
+        )
         .gesture(
             DragGesture()
                 .onEnded { value in
@@ -211,5 +209,7 @@ struct FolderDetailView: View {
                     }
                 }
         )
+        // The root's alert can't show over this sheet.
+        .rescanStatusPresenter()
     }
 }

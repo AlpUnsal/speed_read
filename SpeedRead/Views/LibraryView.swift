@@ -67,10 +67,14 @@ struct LibraryView: View {
                     Button {
                         showCreateFolder = true
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 17, weight: .light))
                             .foregroundColor(settings.accentColor)
-                            .padding(8)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
+                    .glassBackground(in: Circle(), interactive: true, legacyMaterial: false)
+                    .accessibilityLabel("New Folder")
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 24)
@@ -96,53 +100,37 @@ struct LibraryView: View {
                 }
             }
             
-            // Custom Overlays for Popups (must be inside ZStack)
-            if documentToRename != nil {
-                CustomAlertView(
-                    title: "Rename Document",
-                    text: $newDocumentName,
-                    placeholder: "Document name",
-                    saveTitle: "Save",
-                    onCancel: {
-                        withAnimation {
-                            documentToRename = nil
-                        }
-                    },
-                    onSave: {
-                        if let doc = documentToRename, !newDocumentName.trimmingCharacters(in: .whitespaces).isEmpty {
-                            libraryManager.renameDocument(id: doc.id, newName: newDocumentName.trimmingCharacters(in: .whitespaces))
-                        }
-                        withAnimation {
-                            documentToRename = nil
-                        }
-                    }
-                )
-            }
             
-            if showCreateFolder {
-                CustomAlertView(
-                    title: "New Folder",
-                    text: $newFolderName,
-                    placeholder: "Folder name",
-                    saveTitle: "Create",
-                    onCancel: {
-                        withAnimation {
-                            showCreateFolder = false
-                            newFolderName = ""
-                        }
-                    },
-                    onSave: {
-                        if !newFolderName.trimmingCharacters(in: .whitespaces).isEmpty {
-                            libraryManager.createFolder(name: newFolderName.trimmingCharacters(in: .whitespaces))
-                        }
-                        withAnimation {
-                            showCreateFolder = false
-                            newFolderName = ""
-                        }
-                    }
-                )
-            }
         }
+        .textFieldAlert(
+            "Rename Document",
+            isPresented: Binding(
+                get: { documentToRename != nil },
+                set: { if !$0 { documentToRename = nil } }
+            ),
+            text: $newDocumentName,
+            placeholder: "Document name",
+            actionTitle: "Save",
+            onSave: {
+                if let doc = documentToRename, !newDocumentName.trimmingCharacters(in: .whitespaces).isEmpty {
+                    libraryManager.renameDocument(id: doc.id, newName: newDocumentName.trimmingCharacters(in: .whitespaces))
+                }
+                documentToRename = nil
+            }
+        )
+        .textFieldAlert(
+            "New Folder",
+            isPresented: $showCreateFolder,
+            text: $newFolderName,
+            placeholder: "Folder name",
+            actionTitle: "Create",
+            onSave: {
+                let name = newFolderName.trimmingCharacters(in: .whitespaces)
+                if !name.isEmpty { libraryManager.createFolder(name: name) }
+                newFolderName = ""
+            },
+            onCancel: { newFolderName = "" }
+        )
         // Sheets and FullScreenCovers
         .sheet(item: Binding<FolderSelectionItem?>(
             get: { documentForFolderSelection.map { FolderSelectionItem(document: $0) } },
@@ -778,6 +766,13 @@ struct DocumentRow: View {
                     Label("Remove from Folder", systemImage: "folder.badge.minus")
                 }
             }
+            #if !APPEXTENSION
+            Button(action: {
+                LibraryManager.shared.rescanChapters(documentId: document.id)
+            }) {
+                Label("Re-scan Chapters", systemImage: "arrow.triangle.2.circlepath")
+            }
+            #endif
             Divider()
             Button(role: .destructive, action: onDelete) {
                 Label("Delete", systemImage: "trash")

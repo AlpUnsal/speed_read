@@ -30,32 +30,41 @@ struct HomeView: View {
                     
                     Spacer()
                     
-                    // Inbox button
-                    Button(action: { showInbox = true }) {
-                        ZStack(alignment: .topTrailing) {
+                    HStack(spacing: 0) {
+                        // Inbox button
+                        Button(action: { showInbox = true }) {
                             Image(systemName: libraryManager.inboxDocuments.isEmpty ? "tray" : "tray.full")
                                 .font(.system(size: 18, weight: .light))
                                 .foregroundColor(libraryManager.inboxDocuments.isEmpty ? settings.mutedTextColor : settings.accentColor)
-                                .padding(8)
-                            
-                            if !libraryManager.inboxDocuments.isEmpty {
-                                Text("\(libraryManager.inboxDocuments.count)")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .frame(minWidth: 16, minHeight: 16)
-                                    .background(Color.red)
-                                    .clipShape(Circle())
-                                    .offset(x: 2, y: -2)
-                            }
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("Inbox")
+
+                        // Settings button
+                        Button(action: { showSettings = true }) {
+                            Image(systemName: "gearshape")
+                                .font(.system(size: 18, weight: .light))
+                                .foregroundColor(settings.mutedTextColor)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Settings")
                     }
-                    
-                    // Settings button
-                    Button(action: { showSettings = true }) {
-                        Image(systemName: "gearshape")
-                            .font(.system(size: 18, weight: .light))
-                            .foregroundColor(settings.mutedTextColor)
-                            .padding(8)
+                    .padding(.horizontal, 2)
+                    .glassBackground(in: Capsule(), interactive: true, legacyMaterial: false)
+                    // Badge sits outside the glass so the capsule can't clip it.
+                    .overlay(alignment: .topLeading) {
+                        if !libraryManager.inboxDocuments.isEmpty {
+                            Text("\(libraryManager.inboxDocuments.count)")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(Color.red)
+                                .clipShape(Circle())
+                                .offset(x: 28, y: -3)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
                 .padding(.horizontal, 24)
@@ -115,25 +124,22 @@ struct HomeView: View {
                 isReading: $isReading
             )
         }
-        .overlay {
-            if documentToRename != nil {
-                CustomAlertView(
-                    title: "Rename Document",
-                    text: $newDocumentName,
-                    placeholder: "Document name",
-                    saveTitle: "Save",
-                    onCancel: {
-                        withAnimation { documentToRename = nil }
-                    },
-                    onSave: {
-                        if let doc = documentToRename, !newDocumentName.trimmingCharacters(in: .whitespaces).isEmpty {
-                            libraryManager.renameDocument(id: doc.id, newName: newDocumentName.trimmingCharacters(in: .whitespaces))
-                        }
-                        withAnimation { documentToRename = nil }
-                    }
-                )
+        .textFieldAlert(
+            "Rename Document",
+            isPresented: Binding(
+                get: { documentToRename != nil },
+                set: { if !$0 { documentToRename = nil } }
+            ),
+            text: $newDocumentName,
+            placeholder: "Document name",
+            actionTitle: "Save",
+            onSave: {
+                if let doc = documentToRename, !newDocumentName.trimmingCharacters(in: .whitespaces).isEmpty {
+                    libraryManager.renameDocument(id: doc.id, newName: newDocumentName.trimmingCharacters(in: .whitespaces))
+                }
+                documentToRename = nil
             }
-        }
+        )
     }
     
     // MARK: - Continue Reading Card
@@ -243,6 +249,13 @@ struct HomeView: View {
             }) {
                 Label("Remove from Recents", systemImage: "xmark.circle")
             }
+            #if !APPEXTENSION
+            Button(action: {
+                LibraryManager.shared.rescanChapters(documentId: doc.id)
+            }) {
+                Label("Re-scan Chapters", systemImage: "arrow.triangle.2.circlepath")
+            }
+            #endif
             Divider()
             Button(role: .destructive, action: {
                 withAnimation {
@@ -382,6 +395,13 @@ struct HomeView: View {
             }) {
                 Label("Remove from Recents", systemImage: "xmark.circle")
             }
+            #if !APPEXTENSION
+            Button(action: {
+                LibraryManager.shared.rescanChapters(documentId: document.id)
+            }) {
+                Label("Re-scan Chapters", systemImage: "arrow.triangle.2.circlepath")
+            }
+            #endif
             Divider()
             Button(role: .destructive, action: {
                 withAnimation {

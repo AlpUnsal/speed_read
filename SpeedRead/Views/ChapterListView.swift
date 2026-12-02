@@ -15,7 +15,7 @@ struct ChapterListView: View {
     @State private var selectedTab: Tab = .sections
     
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ZStack {
                 settings.backgroundColor
                     .ignoresSafeArea()
@@ -147,12 +147,8 @@ struct ChapterListView: View {
             .navigationTitle(selectedTab == .sections ? "Sections" : (selectedTab == .figures ? "Figures" : "History"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(action: { isPresented = false }) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 14, weight: .light))
-                            .foregroundColor(mutedTextColor)
-                    }
+                ToolbarItem(placement: .topBarTrailing) {
+                    SheetCloseButton { isPresented = false }
                 }
             }
         }
