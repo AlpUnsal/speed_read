@@ -32,7 +32,6 @@ struct RSVPView: View {
     /// paragraph-at-top + highlight.
     @State private var restoreExactLineOnEntry = true
     /// Measured width of the top bar's trailing icon group.
-    @State private var topBarTrailingWidth: CGFloat = 132
 
     init(text: String, documentId: UUID?, startIndex: Int, initialWPM: Double, isSampleText: Bool = false, onExit: @escaping () -> Void) {
         self.text = text
@@ -187,12 +186,10 @@ struct RSVPView: View {
                     // Top bar with exit button, restart, and progress
                     // In paragraph mode: always visible
                     // In RSVP mode: fades when playing
+                    // [X]   progress   [•••]  — one round button on each side
+                    // keeps the progress truly centered with room to be large;
+                    // mode switch, Settings and Start Over live in the menu.
                     ZStack {
-                        // Progress indicator (Centered absolutely)
-                        // During the tutorial, chapter/book progress is replaced by the step count
-                        // Kept clear of both icon groups (inset by the wider,
-                        // measured right group so it stays truly centered),
-                        // falling back to shorter forms on narrow phones.
                         Group {
                             if tutorial.isActive && tutorial.currentStep != .finished {
                                 Text("\(tutorial.currentStepNumber) of \(TutorialController.totalSteps)")
@@ -204,12 +201,13 @@ struct RSVPView: View {
                                 }
                             }
                         }
-                        .font(.custom("EBGaramond-Regular", size: 16))
+                        .font(.custom("EBGaramond-Regular", size: 20))
                         .foregroundColor(chromeIconColor)
                         .lineLimit(1)
-                        .padding(.horizontal, topBarTrailingWidth + 4)
+                        // Clear of the round button on each side (plus Skip during the tutorial).
+                        .padding(.horizontal, chromeEdgeInset + 44 + 8 + (tutorial.isActive ? 64 : 0))
 
-                        HStack {
+                        HStack(spacing: 8) {
                             Button(action: { saveProgressAndExit() }) {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 20, weight: .light))
@@ -222,47 +220,41 @@ struct RSVPView: View {
 
                             Spacer()
 
-                            HStack(spacing: 0) {
-                                // Quiet tutorial escape hatch — the doc stays in the library
-                                if tutorial.isActive {
-                                    Button(action: {
-                                        hasCompletedTutorial = true
-                                        tutorial.deactivate()
-                                        saveProgressAndExit()
-                                    }) {
-                                        Text("Skip")
-                                            .font(.custom("EBGaramond-Regular", size: 15))
-                                            .foregroundColor(chromeIconColor)
-                                            .padding(.horizontal, 10)
-                                            .frame(height: 44)
-                                    }
+                            // Quiet tutorial escape hatch — the doc stays in the library
+                            if tutorial.isActive {
+                                Button(action: {
+                                    hasCompletedTutorial = true
+                                    tutorial.deactivate()
+                                    saveProgressAndExit()
+                                }) {
+                                    Text("Skip")
+                                        .font(.custom("EBGaramond-Regular", size: 16))
+                                        .foregroundColor(chromeIconColor)
+                                        .padding(.horizontal, 14)
+                                        .frame(height: 44)
                                 }
+                                .glassBackground(in: Capsule(), interactive: true, legacyMaterial: false)
+                            }
 
-                                // Reader mode toggle (hidden for the tutorial — its
+                            Menu {
+                                // Reader mode switch (hidden for the tutorial — its
                                 // gesture teaching is RSVP-only)
                                 if !isSampleText {
                                     Button(action: { toggleMode() }) {
-                                        Image(systemName: currentMode == .reading ? "text.word.spacing" : "text.alignleft")
-                                            .font(.system(size: 20, weight: .light))
-                                            .foregroundColor(chromeIconColor)
-                                            .frame(width: 44, height: 44)
+                                        Label(currentMode == .reading ? "Speed Reading" : "Normal Reading",
+                                              systemImage: currentMode == .reading ? "text.word.spacing" : "text.alignleft")
                                     }
                                 }
 
-                                // Settings button
                                 Button(action: {
                                     viewModel.pause()
                                     uiHideTimer?.invalidate()
                                     withAnimation { showUI = true }
                                     showSettings = true
                                 }) {
-                                    Image(systemName: "gearshape")
-                                        .font(.system(size: 20, weight: .light))
-                                        .foregroundColor(chromeIconColor)
-                                        .frame(width: 44, height: 44)
+                                    Label("Settings", systemImage: "gearshape")
                                 }
 
-                                // Restart button
                                 Button(action: {
                                     let currentIndex = viewModel.currentIndex
                                     viewModel.reset()
@@ -274,20 +266,24 @@ struct RSVPView: View {
                                         }
                                     }
                                 }) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 20, weight: .light))
-                                        .foregroundColor(chromeIconColor)
-                                        .frame(width: 44, height: 44)
+                                    Label("Start Over", systemImage: "arrow.counterclockwise")
                                 }
+                                // Menu content appears/disappears with the menu: keep
+                                // the chrome from auto-hiding under an open menu.
+                                .onAppear { holdChromeForMenu() }
+                                .onDisappear { releaseChromeAfterMenu() }
+                            } label: {
+                                // Glass on the label: an interactive glass effect
+                                // on the Menu itself swallows the tap that opens it.
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 20, weight: .light))
+                                    .foregroundColor(chromeIconColor)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Circle())
+                                    .glassBackground(in: Circle(), legacyMaterial: false)
                             }
-                            .padding(.horizontal, chromeGroupPadding)
-                            .glassBackground(in: Capsule(), interactive: true, legacyMaterial: false)
+                            .accessibilityLabel("More")
                             .padding(.trailing, chromeEdgeInset)
-                            // The progress title reserves this width on both
-                            // sides, so it can never run under the icons.
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-                                topBarTrailingWidth = width
-                            }
                         }
                     }
                     .padding(.top, 8)
@@ -1222,13 +1218,14 @@ struct RSVPView: View {
             LinearGradient(
                 stops: [
                     .init(color: settings.backgroundColor, location: 0),
-                    .init(color: settings.backgroundColor, location: 0.55),
+                    // Solid behind the buttons and progress title, then fade.
+                    .init(color: settings.backgroundColor, location: 0.78),
                     .init(color: settings.backgroundColor.opacity(0), location: 1)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .padding(.bottom, -16)
+            .padding(.bottom, -24)
             .ignoresSafeArea(edges: .top)
         } else {
             settings.backgroundColor
@@ -1406,6 +1403,25 @@ struct RSVPView: View {
         }
     }
     
+    /// The ••• menu is open: stop the auto-hide timer so the top bar
+    /// doesn't fade out from under it.
+    private func holdChromeForMenu() {
+        uiHideTimer?.invalidate()
+        uiHideTimer = nil
+    }
+
+    /// The ••• menu closed: resume auto-hiding where it would normally run,
+    /// unless a menu action opened something that keeps the chrome up.
+    private func releaseChromeAfterMenu() {
+        DispatchQueue.main.async {
+            guard showUI, !showSettings, uiHideTimer == nil,
+                  currentMode == .reading || viewModel.isPlaying else { return }
+            uiHideTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: false) { _ in
+                withAnimation { showUI = false }
+            }
+        }
+    }
+
     private func handlePlayPause() {
         if isScrubbing || showContextPeek {
             return
