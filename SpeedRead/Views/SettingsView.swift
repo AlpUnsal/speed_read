@@ -309,11 +309,10 @@ private struct SettingsWordPreview: View {
     /// Shows Focus Lines and the Dialogue Indicator when they're on.
     let showsReadingAids: Bool
 
-    /// Smaller than the reader's word so the preview stays compact.
-    private static let scale: CGFloat = 0.75
-
     var body: some View {
-        let fontSize = WordDisplayView.fontSize(for: word) * Self.scale * settings.fontSizeMultiplier
+        // Same size as the reader's word (portrait), so the preview shows
+        // exactly what reading will look like.
+        let fontSize = WordDisplayView.fontSize(for: word) * settings.fontSizeMultiplier
         SettingsCard {
             ZStack {
                 WordDisplayView(word: word,
@@ -333,10 +332,10 @@ private struct SettingsWordPreview: View {
                     }
                 }
             }
-            // Fixed height, sized for the largest text size, so dragging the
-            // slider never moves the rest of the page.
+            // Fixed height, sized for the largest text size (125%) and its
+            // focus lines, so dragging the slider never moves the rest of the page.
             .frame(maxWidth: .infinity)
-            .frame(height: showsReadingAids ? 124 : 76)
+            .frame(height: showsReadingAids ? 140 : 90)
             .clipped()
         }
         .accessibilityElement(children: .ignore)
