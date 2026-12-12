@@ -16,6 +16,17 @@ struct AxiloApp: App {
         ParserDumpHarness.runIfRequested()
         RescanHarness.runIfRequested()
         #endif
+        // Re-map saved positions of books stored with an older tokenizer.
+        // Delayed so it never competes with launch; a book opened before
+        // the pass reaches it is re-mapped on open (ContentView).
+        let library = LibraryManager.shared
+        library.readerPreparation = (
+            needs: { library.needsTokenizationMigration($0) },
+            run: { library.migrateTokenization(documentId: $0, completion: $1) }
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+            library.migrateAllTokenizationInBackground()
+        }
     }
 
     var body: some Scene {

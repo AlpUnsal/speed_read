@@ -27,23 +27,22 @@ struct TextTokenizer {
     private static let spellChecker = UITextChecker()
 
     /// Tokenize text into words for RSVP display
-    static func tokenize(_ text: String) -> [String] {
-        tokenizeWithRanges(text).map(\.word)
+    static func tokenize(_ text: String, version: Int = currentVersion) -> [String] {
+        tokenizeWithRanges(text, version: version).map(\.word)
     }
 
     /// Tokenizes a document paragraph-by-paragraph (split on "\n\n").
     /// Note: unlike whole-text tokenization, a hyphenated word split across a
     /// paragraph boundary is never merged — such splits were already blocked
     /// by empty components in the old whole-text path, so behavior matches.
-    static func tokenizeParagraphs(_ text: String) -> TokenizedDocument {
+    static func tokenizeParagraphs(_ text: String, version: Int = currentVersion) -> TokenizedDocument {
         let rawParagraphs = text.components(separatedBy: "\n\n")
         var words: [String] = []
         var paragraphs: [ParagraphTokenization] = []
         paragraphs.reserveCapacity(rawParagraphs.count)
 
         for para in rawParagraphs {
-            let trimmed = para.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty {
+            guard let displayText = displayText(ofParagraph: para) else {
                 paragraphs.append(ParagraphTokenization(
                     paragraphText: "",
                     wordStartIndex: words.count,
@@ -52,13 +51,7 @@ struct TextTokenizer {
                 ))
                 continue
             }
-
-            // Single \n inside a paragraph is source formatting (e.g. <br/>),
-            // not a paragraph break — collapse for display, then tokenize the
-            // display text itself so tokens and rendered text always align.
-            let displayText = trimmed.replacingOccurrences(of: "\n", with: " ")
-                .replacingOccurrences(of: "  ", with: " ")
-            let tokens = tokenize(displayText)
+            let tokens = tokenize(displayText, version: version)
             paragraphs.append(ParagraphTokenization(
                 paragraphText: displayText,
                 wordStartIndex: words.count,
@@ -71,16 +64,65 @@ struct TextTokenizer {
         return TokenizedDocument(words: words, paragraphs: paragraphs)
     }
 
+    /// A paragraph's display text, or nil when it's empty. Single \n inside
+    /// a paragraph is source formatting (e.g. <br/>), not a paragraph break —
+    /// collapse for display, then tokenize the display text itself so tokens
+    /// and rendered text always align.
+    private static func displayText(ofParagraph para: String) -> String? {
+        let trimmed = para.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed.replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "  ", with: " ")
+    }
+
+    /// For a book tokenized by an older version: where each old word index
+    /// lands in the current tokenization (`map[old] = new`), plus the new
+    /// word count. Exact — both tokenizations run over the same paragraph
+    /// text, and an old word maps to the new word that covers its first
+    /// character (". . ." merged into "waited..." maps to "waited...").
+    static func indexMap(for text: String, fromVersion: Int) -> (map: [Int], newCount: Int) {
+        var map: [Int] = []
+        var newCount = 0
+        for para in text.components(separatedBy: "\n\n") {
+            guard let display = displayText(ofParagraph: para) else { continue }
+            let old = tokenizeWithRanges(display, version: fromVersion)
+            let new = tokenizeWithRanges(display)
+            var j = 0
+            for o in old {
+                // Anchor on the word's first letter/digit, so "..about" maps
+                // to "about", not to the word its dots moved onto.
+                let anchor = display[o.range].firstIndex { $0.isLetter || $0.isNumber } ?? o.range.lowerBound
+                while j + 1 < new.count && new[j].range.upperBound <= anchor { j += 1 }
+                map.append(newCount + min(j, max(new.count - 1, 0)))
+            }
+            newCount += new.count
+        }
+        return (map, newCount)
+    }
+
+    /// Tokenization rules version. Word indices stored with a book (position,
+    /// chapters, history, figures) are only valid for the version they were
+    /// made with — bump this whenever a change can alter the word count, and
+    /// `LibraryManager.migrateTokenization` re-maps existing books.
+    /// 1: original rules. 2: ellipses are one unit attached to their word.
+    static let currentVersion = 2
+
     /// Same tokenization as `tokenize(_:)`, but each token carries its source
     /// range within `text` — used for word hit-testing in reading mode.
     /// Tokens from a hyphenation merge span both source fragments.
-    static func tokenizeWithRanges(_ text: String) -> [(word: String, range: Range<String.Index>)] {
+    /// `version` exists only so stored indices from older versions can be
+    /// re-mapped; everything else uses the current rules.
+    static func tokenizeWithRanges(_ text: String, version: Int = currentVersion) -> [(word: String, range: Range<String.Index>)] {
+        let legacy = version < 2
         // Scan whitespace-separated components with their source ranges.
         // `adjacentToNext` marks pairs separated by exactly one whitespace
         // character — the only case where the hyphenation merge may fire
         // (wider gaps produced empty components that blocked the merge in the
         // historical components(separatedBy:)-based implementation).
-        var components: [(text: String, range: Range<String.Index>, adjacentToNext: Bool)] = []
+        // `breakAfter` marks a paragraph break ("\n\n") in the gap, so
+        // whole-text tokenization never joins across paragraphs (keeps
+        // counts equal to `tokenizeParagraphs`).
+        var components: [(text: String, range: Range<String.Index>, adjacentToNext: Bool, breakAfter: Bool)] = []
         var i = text.startIndex
         while i < text.endIndex {
             if isWhitespace(text[i]) {
@@ -93,15 +135,77 @@ struct TextTokenizer {
             }
             var k = j
             var separatorCount = 0
+            var newlines = 0
+            var paragraphBreak = false
             while k < text.endIndex && isWhitespace(text[k]) {
                 separatorCount += 1
+                if text[k] == "\n" {
+                    newlines += 1
+                    if newlines >= 2 { paragraphBreak = true }
+                } else {
+                    newlines = 0
+                }
                 k = text.index(after: k)
             }
-            components.append((String(text[i..<j]), i..<j, separatorCount == 1))
+            components.append((String(text[i..<j]), i..<j, separatorCount == 1, paragraphBreak))
             i = k
         }
 
         var result: [(word: String, range: Range<String.Index>)] = []
+        // Ellipsis-only pieces ("...", ". . .", "…") never show as a word of
+        // their own: they join the word before (same paragraph), or — at the
+        // start of a paragraph — the word after.
+        var pending: (word: String, range: Range<String.Index>)?
+        var joinable = false   // result.last is in the current paragraph
+        func emit(_ word: String, _ range: Range<String.Index>) {
+            if legacy {
+                result.append((word, range))
+                return
+            }
+            var word = word
+            var range = range
+            if isTrailingMaterial(word) {
+                if joinable, let last = result.last,
+                   !isDotMaterial(word) || last.word.contains(where: { $0.isLetter || $0.isNumber }) {
+                    // "waited" + ". . ." → "waited...", "Bon…" + "»" → "Bon…»"
+                    result[result.count - 1] = (last.word + word, last.range.lowerBound..<range.upperBound)
+                    return
+                }
+                if !joinable {
+                    // Paragraph start: joins the next word ("...and").
+                    pending = pending.map { ($0.word + word, $0.range.lowerBound..<range.upperBound) } ?? (word, range)
+                    return
+                }
+                // After a symbol ("+ ⋯ +"): stays its own token.
+            } else if isOpeningMaterial(word) {
+                // A lone "«", "“" or "(" joins the next word.
+                pending = pending.map { ($0.word + word, $0.range.lowerBound..<range.upperBound) } ?? (word, range)
+                return
+            } else if joinable, pending == nil, let last = result.last,
+                      last.word.contains(where: { $0.isLetter || $0.isNumber }),
+                      let cut = leadingEllipsisLength(word) {
+                // Mid-paragraph leading ellipsis ("[inaudible] ...was"): the
+                // pause belongs before the word, so the dots join the word before.
+                let head = String(word.prefix(cut))
+                let splitAt = text.index(range.lowerBound, offsetBy: cut, limitedBy: range.upperBound) ?? range.upperBound
+                result[result.count - 1] = (last.word + head, last.range.lowerBound..<splitAt)
+                word = String(word.dropFirst(cut))
+                range = splitAt..<range.upperBound
+            }
+            if let p = pending {
+                result.append((p.word + word, p.range.lowerBound..<range.upperBound))
+                pending = nil
+            } else {
+                result.append((word, range))
+            }
+            joinable = true
+        }
+        func endParagraph() {
+            guard !legacy else { return }
+            if let p = pending { result.append(p); pending = nil }
+            joinable = false
+        }
+        let split: (String) -> [(String, Range<Int>)] = legacy ? legacySplitOnPunctuationWithOffsets : splitOnPunctuationWithOffsets
         var idx = 0
 
         while idx < components.count {
@@ -127,9 +231,10 @@ struct TextTokenizer {
                         // Offsets inside a synthesized merged string can't map back
                         // to the source — every part gets the full union range.
                         let unionRange = component.range.lowerBound..<next.range.upperBound
-                        for (part, _) in splitOnPunctuationWithOffsets(merged) {
-                            result.append((part, unionRange))
+                        for (part, _) in split(merged) {
+                            emit(part, unionRange)
                         }
+                        if next.breakAfter { endParagraph() }
                         idx += 2
                         continue
                     }
@@ -139,15 +244,23 @@ struct TextTokenizer {
             // Normal tokenization (either no hyphen or not a valid merged word)
             // Split on em dashes, en dashes, and slashes (but NOT hyphens)
             // This keeps genuine compound words like "well-known" separate
-            for (part, charRange) in splitOnPunctuationWithOffsets(component.text) {
+            for (part, charRange) in split(component.text) {
                 let lower = text.index(component.range.lowerBound, offsetBy: charRange.lowerBound)
                 let upper = text.index(component.range.lowerBound, offsetBy: charRange.upperBound)
-                result.append((part, lower..<upper))
+                emit(part, lower..<upper)
             }
+            if component.breakAfter { endParagraph() }
             idx += 1
         }
+        endParagraph()
 
-        return result
+        if legacy { return result }
+        // Leader dots / very long runs ("Contents ........ 5") show as a
+        // plain ellipsis instead of a wall of dots.
+        return result.map { token in
+            guard token.word.count >= 5, token.word.contains(where: { dotScalars.contains($0.unicodeScalars.first!) }) else { return token }
+            return (collapseLongDotRuns(token.word), token.range)
+        }
     }
 
     /// A Character counts as whitespace when all its scalars are in
@@ -156,11 +269,256 @@ struct TextTokenizer {
         char.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
+    // MARK: - Ellipses
+
+    /// Characters that make up an ellipsis: the period, one-dot leader (PDF
+    /// text often builds "․․․" from it), fullwidth full stop, and the single-
+    /// character ellipses (…, ⋯, ‥, vertical ︙).
+    private static let dotScalars: Set<Unicode.Scalar> = [".", "\u{2024}", "\u{FF0E}", "\u{2026}", "\u{22EF}", "\u{2025}", "\u{FE19}"]
+    /// Single characters that are an ellipsis on their own.
+    private static let ellipsisScalars: Set<Unicode.Scalar> = ["\u{2026}", "\u{22EF}", "\u{2025}", "\u{FE19}"]
+    /// Invisible characters that can sit between the dots of an ellipsis
+    /// (zero-width space/joiners, word joiner, BOM).
+    private static let invisibleScalars: Set<Unicode.Scalar> = ["\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}"]
+    /// What may follow an ellipsis and still belong to it: closing quotes and
+    /// brackets, and ?!,;: ("Well…”", "…?", "wait...,").
+    private static let ellipsisTrailers = CharacterSet(charactersIn: "\"\u{201D}\u{2019}'\u{00BB}\u{203A})]}?!,;:")
+    /// What starts a new word right after an ellipsis inside one chunk
+    /// ("one...two", "said…“Go").
+    private static let wordOpeners = CharacterSet(charactersIn: "\u{201C}\u{2018}\u{00AB}\u{201E}([{")
+
+    /// A dot-like character, possibly carrying invisible joiners.
+    private static func isDot(_ c: Character) -> Bool {
+        var scalars = c.unicodeScalars.makeIterator()
+        guard let first = scalars.next(), dotScalars.contains(first) else { return false }
+        while let s = scalars.next() { if !invisibleScalars.contains(s) { return false } }
+        return true
+    }
+
+    private static func isInvisible(_ c: Character) -> Bool {
+        c.unicodeScalars.allSatisfy { invisibleScalars.contains($0) }
+    }
+
+    private static func isEllipsisChar(_ c: Character) -> Bool {
+        c.unicodeScalars.contains { ellipsisScalars.contains($0) }
+    }
+
+    private static func isTrailer(_ c: Character) -> Bool {
+        c.unicodeScalars.allSatisfy { ellipsisTrailers.contains($0) }
+    }
+
+    /// Footnote markers that stay on the word before them ("ended…¹").
+    private static let footnoteMarks = CharacterSet(charactersIn: "\u{00B9}\u{00B2}\u{00B3}\u{2070}\u{2074}\u{2075}\u{2076}\u{2077}\u{2078}\u{2079}*\u{2020}\u{2021}")
+    /// Quotes that open in English but close in German („…“) — after an
+    /// ellipsis they count as closing unless a word follows right away.
+    private static let ambiguousQuotes = CharacterSet(charactersIn: "\u{201C}\u{2018}")
+    /// Pieces made only of these join the word after them («, “, (, ¿).
+    private static let openingMarks = CharacterSet(charactersIn: "\u{201C}\u{2018}\u{00AB}\u{201E}\u{2039}([{\u{00BF}\u{00A1}")
+    /// Dot-like characters that only ever mark a pause when repeated at the
+    /// end of a word ("then···", "そうですね・・・", "待って。。。"); never split on.
+    private static let pauseOnlyDotScalars: Set<Unicode.Scalar> = ["\u{00B7}", "\u{2027}", "\u{30FB}", "\u{3002}", "\u{FF65}"]
+
+    /// Unambiguous closing marks (straight quotes can open too).
+    private static let closingMarks = CharacterSet(charactersIn: "\u{201D}\u{2019}\u{00BB}\u{203A})]}")
+
+    /// Pieces that belong to the word before them: dots (". . .", "…”"), or
+    /// a closing quote/bracket with trailing punctuation ("»,", "”"). Lone
+    /// "???" or "!!!" stay words of their own.
+    static func isTrailingMaterial(_ piece: String) -> Bool {
+        if isDotMaterial(piece) { return true }
+        guard let first = piece.unicodeScalars.first, closingMarks.contains(first) else { return false }
+        return piece.allSatisfy { isTrailer($0) || isInvisible($0) || isDot($0) || $0.unicodeScalars.allSatisfy { closingMarks.contains($0) } }
+    }
+
+    private static func isOpeningMaterial(_ piece: String) -> Bool {
+        !piece.isEmpty && piece.unicodeScalars.allSatisfy { openingMarks.contains($0) || invisibleScalars.contains($0) }
+    }
+
+    /// Length of a leading ellipsis ("...was", "…and") when a word follows it.
+    private static func leadingEllipsisLength(_ word: String) -> Int? {
+        let chars = Array(word)
+        var i = 0
+        var dots = 0
+        var hasEllipsisChar = false
+        while i < chars.count, isDot(chars[i]) || isInvisible(chars[i]) {
+            if isDot(chars[i]) { dots += 1 }
+            if isEllipsisChar(chars[i]) { hasEllipsisChar = true }
+            i += 1
+        }
+        guard dots >= 2 || hasEllipsisChar, i < chars.count else { return nil }
+        let next = chars[i]
+        guard next.isLetter || next.isNumber || next.unicodeScalars.allSatisfy({ openingMarks.contains($0) }) else { return nil }
+        return i
+    }
+
+    /// True for pieces that are only dots (plus trailing quotes/brackets or
+    /// ?!,;:) — "...", ".", "…”", ". " parts of a spaced ". . ." — which
+    /// should never be shown as a word of their own.
+    static func isDotMaterial(_ piece: String) -> Bool {
+        var chars = Array(piece)
+        while let last = chars.last, isTrailer(last) || isInvisible(last) { chars.removeLast() }
+        var sawDot = false
+        for c in chars {
+            if isDot(c) { sawDot = true } else if !isInvisible(c) { return false }
+        }
+        return sawDot
+    }
+
+    /// True when the word ends in an ellipsis ("waited...", "Well…”",
+    /// "U.S....", "what...?"). A single period is not an ellipsis.
+    static func endsWithEllipsis(_ word: String) -> Bool {
+        var chars = Array(word)
+        while let last = chars.last, isTrailer(last) || isInvisible(last) { chars.removeLast() }
+        var dots = 0
+        while let last = chars.last, isDot(last) || isInvisible(last) {
+            if isEllipsisChar(last) { return true }
+            if isDot(last) { dots += 1 }
+            chars.removeLast()
+        }
+        if dots >= 2 { return true }
+        guard dots == 0 else { return false }
+        var others = 0
+        while let last = chars.last, last.unicodeScalars.count == 1,
+              pauseOnlyDotScalars.contains(last.unicodeScalars.first!) {
+            others += 1
+            chars.removeLast()
+        }
+        return others >= 2
+    }
+
+    /// Runs of five or more dots (table-of-contents leaders, "......")
+    /// collapse to a plain "...".
+    private static func collapseLongDotRuns(_ word: String) -> String {
+        var out = ""
+        var run = ""
+        var runDots = 0
+        func flush() {
+            out += runDots >= 5 ? "..." : run
+            run = ""; runDots = 0
+        }
+        for c in word {
+            if isDot(c) && !isEllipsisChar(c) {
+                run.append(c); runDots += 1
+            } else {
+                flush()
+                out.append(c)
+            }
+        }
+        flush()
+        return out
+    }
+
     /// Split a word on specific separators (em dash, en dash, double hyphen, ellipses)
     /// Attaches the separator to the PRECEDING word.
     /// Keeps slashes combined (does not split).
     /// Each part carries its character-offset range within `text`.
+    ///
+    /// An ellipsis is any run of 2+ dots or an ellipsis character (…, ⋯, ‥),
+    /// invisible joiners allowed between the dots. It stays with the word
+    /// before it, together with any closing quotes/brackets or ?!,;: right
+    /// after it, and only ends the word when a new word starts right after
+    /// ("one...two" → "one...", "two"). Never split: a leading ellipsis
+    /// ("...and"), numbers on both sides ("1...5"), or a two-dot run between
+    /// letters ("a..b" in paths).
     private static func splitOnPunctuationWithOffsets(_ text: String) -> [(String, Range<Int>)] {
+        if text.count < 2 {
+            return text.isEmpty ? [] : [(text, 0..<text.count)]
+        }
+
+        var result: [(String, Range<Int>)] = []
+        var currentToken = ""
+        var tokenStart = 0
+        let chars = Array(text)
+        var i = 0
+
+        func cut(at end: Int) {
+            result.append((currentToken, tokenStart..<end))
+            currentToken = ""
+            tokenStart = end
+        }
+
+        while i < chars.count {
+            let char = chars[i]
+
+            // Double hyphen "--"
+            if char == "-" && i + 1 < chars.count && chars[i+1] == "-" {
+                currentToken.append("--")
+                cut(at: i + 2)
+                i += 2
+                continue
+            }
+
+            // Em dash (—), en dash (–)
+            if char == "\u{2014}" || char == "\u{2013}" {
+                currentToken.append(char)
+                cut(at: i + 1)
+                i += 1
+                continue
+            }
+
+            // Dot runs
+            if isDot(char) {
+                var j = i
+                var dots = 0
+                var hasEllipsisChar = false
+                while j < chars.count {
+                    if isDot(chars[j]) {
+                        dots += 1
+                        if isEllipsisChar(chars[j]) { hasEllipsisChar = true }
+                        j += 1
+                    } else if isInvisible(chars[j]), j + 1 < chars.count, isDot(chars[j + 1]) {
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                guard dots >= 2 || hasEllipsisChar else {
+                    currentToken.append(char)   // a plain period
+                    i += 1
+                    continue
+                }
+                let before: Character? = i > 0 ? chars[i - 1] : nil
+                // The ellipsis ends a word only when it follows one — not
+                // after "(" or "/" ("fn(...args)", "/docs/.../setup").
+                let followsWord = currentToken.contains { $0.isLetter || $0.isNumber }
+                    && before.map { $0.isLetter || $0.isNumber || isTrailer($0) || $0.unicodeScalars.allSatisfy { footnoteMarks.contains($0) } } ?? false
+                currentToken.append(contentsOf: chars[i..<j])
+                i = j
+                while i < chars.count {
+                    let c = chars[i]
+                    let isFootnote = c.unicodeScalars.allSatisfy { footnoteMarks.contains($0) }
+                    let closesQuote = c.unicodeScalars.allSatisfy { ambiguousQuotes.contains($0) }
+                        && !(i + 1 < chars.count && (chars[i + 1].isLetter || chars[i + 1].isNumber))
+                    guard isTrailer(c) || isInvisible(c) || isFootnote || closesQuote else { break }
+                    currentToken.append(c)
+                    i += 1
+                }
+                guard followsWord, i < chars.count else { continue }
+                let next = chars[i]
+                let startsWord = next.isLetter || next.isNumber
+                    || next.unicodeScalars.allSatisfy { wordOpeners.contains($0) }
+                    || (next.unicodeScalars.first?.properties.isEmojiPresentation ?? false)
+                let numberRange = (before?.isNumber ?? false) && next.isNumber
+                let shortRun = dots < 3 && !hasEllipsisChar && i == j   // "a..b"
+                if startsWord && !numberRange && !shortRun {
+                    cut(at: i)
+                }
+                continue
+            }
+
+            currentToken.append(char)
+            i += 1
+        }
+
+        if !currentToken.isEmpty {
+            result.append((currentToken, tokenStart..<chars.count))
+        }
+        return result.filter { !$0.0.isEmpty }
+    }
+
+    /// Version-1 splitting, kept verbatim so indices stored by older builds
+    /// can be re-mapped. Do not change.
+    private static func legacySplitOnPunctuationWithOffsets(_ text: String) -> [(String, Range<Int>)] {
         // If text is short, quick check to avoid processing
         if text.count < 2 {
             return text.isEmpty ? [] : [(text, 0..<text.count)]
@@ -235,7 +593,10 @@ struct TextTokenizer {
         // Extra ms to add, with a guaranteed minimum floor
         var extraMs: Double = 0
 
-        if let char = meaningfulChar {
+        if endsWithEllipsis(word) {
+            // Trailing off: the longest punctuation pause, at least 300ms.
+            extraMs = max(300, base * 1.25)
+        } else if let char = meaningfulChar {
             switch char {
             case ".", "!", "?":
                 // Sentence end: at least 170ms extra
@@ -275,7 +636,7 @@ struct TextTokenizer {
     /// closing quotes/brackets (e.g. `dog."` or `there!)`).
     static func endsSentence(_ word: String) -> Bool {
         switch lastMeaningfulCharacter(of: word) {
-        case ".", "!", "?": return true
+        case ".", "!", "?", "\u{2026}": return true
         default: return false
         }
     }

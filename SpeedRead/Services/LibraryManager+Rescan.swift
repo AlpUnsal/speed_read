@@ -17,6 +17,9 @@ extension LibraryManager {
     /// result are published through `rescanStatus`.
     func rescanChapters(documentId: UUID) {
         if case .running = rescanStatus { return }
+        // The re-scan maps positions with the current tokenizer, so the
+        // stored indices must be current first.
+        if needsTokenizationMigration(documentId) { migrateTokenizationNow(documentId: documentId) }
         guard let doc = documents.first(where: { $0.id == documentId }) else { return }
         // Make sure the plan starts from the latest saved position.
         forceSave()
@@ -37,6 +40,7 @@ extension LibraryManager {
 
     /// Synchronous variant for the DEBUG harness. Must be called on main.
     func rescanChaptersNow(documentId: UUID) -> (outcome: RescanOutcome, plan: ChapterRescanner.Plan?) {
+        if needsTokenizationMigration(documentId) { migrateTokenizationNow(documentId: documentId) }
         guard let doc = documents.first(where: { $0.id == documentId }),
               let text = loadContent(for: documentId) else { return (.failed, nil) }
         let result = ChapterRescanner.plan(for: doc, storedText: text)
@@ -104,6 +108,9 @@ extension LibraryManager {
         updated.positionHistory = plan.positionHistory
         updated.currentWordIndex = plan.currentWordIndex
         updated.totalWords = plan.totalWords
+        // Plans are always built with the current tokenizer (a re-scan first
+        // migrates the book — see rescanChapters).
+        updated.tokenizerVersion = TextTokenizer.currentVersion
 
         // The progress checkpoint still holds the OLD index and wins on next
         // launch if it's newer than lastReadDate — make sure it can't.
@@ -148,5 +155,138 @@ extension LibraryManager {
         checkpoints.removeAll { $0.id == documentId }
         guard checkpoints.count != before, let data = try? JSONEncoder().encode(checkpoints) else { return }
         try? data.write(to: url, options: [.atomic])
+    }
+}
+
+// MARK: - Tokenizer migration
+
+/// When `TextTokenizer.currentVersion` changes how text splits into words
+/// (e.g. v2 keeps ellipses with their word), every stored word index of an
+/// older book — position, chapters, history, figures — would point a few
+/// words off. These re-map them exactly (by source position, see
+/// `TextTokenizer.indexMap`), with no user action:
+/// - in the background shortly after launch, one book at a time;
+/// - right before a book opens, if the background pass hasn't reached it;
+/// - before a chapter re-scan.
+/// The text itself never changes. Commits go through `commitRescan`, so the
+/// same crash-safety and "book moved meanwhile → refuse" rules apply.
+extension LibraryManager {
+
+    /// Books already tried this launch (a refused commit is retried next
+    /// launch rather than in a loop), and callers waiting on a book whose
+    /// re-map is running. Main thread only.
+    private static var tokenizationAttempted = Set<UUID>()
+    private static var tokenizationWaiters: [UUID: [() -> Void]] = [:]
+
+    /// True while a book's stored indices still need re-mapping — including
+    /// while its re-map is running, so the reader never opens it mid-way.
+    func needsTokenizationMigration(_ documentId: UUID) -> Bool {
+        guard let doc = documents.first(where: { $0.id == documentId }),
+              (doc.tokenizerVersion ?? 1) < TextTokenizer.currentVersion else { return false }
+        return !Self.tokenizationAttempted.contains(documentId) || Self.tokenizationWaiters[documentId] != nil
+    }
+
+    /// Re-maps one book synchronously. Main thread.
+    @discardableResult
+    func migrateTokenizationNow(documentId: UUID) -> Bool {
+        guard needsTokenizationMigration(documentId), Self.tokenizationWaiters[documentId] == nil,
+              let doc = documents.first(where: { $0.id == documentId }) else { return false }
+        Self.tokenizationAttempted.insert(documentId)
+        guard let text = loadContent(for: documentId) else { return false }
+        return commitTokenization(Self.tokenizationPlan(for: doc, text: text))
+    }
+
+    /// Re-maps one book off the main thread; `completion` runs on main once
+    /// it's done (immediately if nothing to do; after the running re-map if
+    /// one is already in flight).
+    func migrateTokenization(documentId: UUID, completion: @escaping () -> Void) {
+        guard needsTokenizationMigration(documentId) else { completion(); return }
+        if Self.tokenizationWaiters[documentId] != nil {
+            Self.tokenizationWaiters[documentId]?.append(completion)
+            return
+        }
+        Self.tokenizationAttempted.insert(documentId)
+        guard let doc = documents.first(where: { $0.id == documentId }),
+              let text = loadContent(for: documentId) else { completion(); return }
+        Self.tokenizationWaiters[documentId] = [completion]
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let plan = Self.tokenizationPlan(for: doc, text: text)
+            DispatchQueue.main.async {
+                self?.commitTokenization(plan)
+                let waiters = Self.tokenizationWaiters.removeValue(forKey: documentId) ?? []
+                waiters.forEach { $0() }
+            }
+        }
+    }
+
+    /// Background pass over every book that needs it, one at a time.
+    func migrateAllTokenizationInBackground() {
+        guard let next = documents.first(where: { needsTokenizationMigration($0.id) }) else { return }
+        migrateTokenization(documentId: next.id) { [weak self] in
+            self?.migrateAllTokenizationInBackground()
+        }
+    }
+
+    @discardableResult
+    private func commitTokenization(_ plan: ChapterRescanner.Plan) -> Bool {
+        guard let index = documents.firstIndex(where: { $0.id == plan.documentId }),
+              (documents[index].tokenizerVersion ?? 1) < TextTokenizer.currentVersion else { return false }
+        if plan.isNoOp {
+            // No ellipses (or nothing else that splits differently): every
+            // index is unchanged, just record the version.
+            documents[index].tokenizerVersion = TextTokenizer.currentVersion
+            saveDocumentsAsync()
+            return true
+        }
+        let ok = commitRescan(plan)
+        print("Tokenizer migration \(ok ? "done" : "refused"): \(documents[index].name) \(plan.expectedTotalWords) → \(plan.totalWords) words; \"\(plan.positionBefore)\" → \"\(plan.positionAfter)\"")
+        return ok
+    }
+
+    /// Pure: safe off the main thread.
+    static func tokenizationPlan(for doc: ReadingDocument, text: String) -> ChapterRescanner.Plan {
+        let fromVersion = doc.tokenizerVersion ?? 1
+        let (map, newCount) = TextTokenizer.indexMap(for: text, fromVersion: fromVersion)
+        let oldCount = map.count
+        func start(_ i: Int) -> Int {
+            guard newCount > 0, i > 0 else { return 0 }
+            return i < oldCount ? map[i] : newCount - 1
+        }
+        // Exclusive ends: the end of the book stays the end of the book.
+        func end(_ i: Int) -> Int { i >= oldCount ? newCount : start(i) }
+
+        let nav = doc.navigationPoints.map {
+            NavigationPoint(id: $0.id, title: $0.title, wordStartIndex: start($0.wordStartIndex),
+                            wordEndIndex: end($0.wordEndIndex), type: $0.type, level: $0.level)
+        }
+        let figures = doc.figureAnnotations.map {
+            FigureAnnotation(id: $0.id, wordIndex: start($0.wordIndex), caption: $0.caption, imageFileName: $0.imageFileName)
+        }
+        let history = doc.positionHistory.map {
+            PositionSnapshot(id: $0.id, wordIndex: start($0.wordIndex), date: $0.date, kind: $0.kind,
+                             sectionLabel: $0.sectionLabel, snippet: $0.snippet)
+        }
+        // Finished stays finished.
+        let finished = doc.currentWordIndex > 0 && doc.currentWordIndex >= doc.totalWords - 1
+        let position = finished ? max(newCount - 1, 0) : start(doc.currentWordIndex)
+
+        let identity = newCount == oldCount && map.enumerated().allSatisfy { $0.offset == $0.element }
+        let words = identity ? [] : TextTokenizer.tokenizeParagraphs(text).words
+        let oldWords = identity ? [] : TextTokenizer.tokenizeParagraphs(text, version: fromVersion).words
+        return ChapterRescanner.Plan(
+            documentId: doc.id,
+            expectedWordIndex: doc.currentWordIndex,
+            expectedTotalWords: doc.totalWords,
+            newText: nil,
+            navigationPoints: nav,
+            figureAnnotations: figures,
+            positionHistory: history,
+            currentWordIndex: position,
+            totalWords: newCount,
+            usedOriginalFile: false,
+            isNoOp: identity && newCount == doc.totalWords,
+            positionBefore: ChapterRescanner.snippet(oldWords, at: doc.currentWordIndex),
+            positionAfter: ChapterRescanner.snippet(words, at: position)
+        )
     }
 }

@@ -25,6 +25,9 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
     /// only then points the library at it, so a crash mid-rescan can never
     /// leave word indices pointing into the wrong text.
     var contentRevision: Int?
+    /// `TextTokenizer.currentVersion` the stored word indices were made with
+    /// (nil = 1). Older books are re-mapped by `migrateTokenization`.
+    var tokenizerVersion: Int?
 
     // Used ONLY during migration from old JSON format, ignored during encoding
     var migrationContent: String?
@@ -91,6 +94,7 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
         self.positionHistory = []
         self.readerMode = nil
         self.rarityFamiliarity = nil
+        self.tokenizerVersion = TextTokenizer.currentVersion
 
         // Use provided navigation points, or generate page-based navigation
         if let navPoints = navigationPoints, !navPoints.isEmpty {
@@ -101,7 +105,7 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
     }
     
     enum CodingKeys: String, CodingKey {
-        case id, name, originalName, excerpt, currentWordIndex, totalWords, lastReadDate, wordsPerMinute, sourceBookmark, navigationPoints, figureAnnotations, folderId, hasBeenOpened, hiddenFromRecents, positionHistory, readerMode, rarityFamiliarity, contentRevision
+        case id, name, originalName, excerpt, currentWordIndex, totalWords, lastReadDate, wordsPerMinute, sourceBookmark, navigationPoints, figureAnnotations, folderId, hasBeenOpened, hiddenFromRecents, positionHistory, readerMode, rarityFamiliarity, contentRevision, tokenizerVersion
         // migrationContent is intentionally omitted so it doesn't get saved back to JSON
     }
     
@@ -155,6 +159,9 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
 
         // Content file revision (nil for documents never re-scanned)
         contentRevision = try? container.decodeIfPresent(Int.self, forKey: .contentRevision)
+
+        // Tokenizer version of the stored indices (nil = 1, pre-versioning)
+        tokenizerVersion = try? container.decodeIfPresent(Int.self, forKey: .tokenizerVersion)
         
         // Migration support: decode old 'content' key using a dynamic coding key
         let dynamicContainer = try decoder.container(keyedBy: DynamicCodingKeys.self)
@@ -269,6 +276,21 @@ class LibraryManager: ObservableObject {
     // Background saving queue & debouncer
     let saveQueue = DispatchQueue(label: "com.alpunsal.axilo.librarySaveQueue", qos: .background)
     var saveWorkItem: DispatchWorkItem?
+
+    /// Work a book needs before the reader opens it (re-mapping word indices
+    /// stored by an older tokenizer). Installed by the app at launch
+    /// (LibraryManager+Rescan); nil in the extensions, which never open the
+    /// reader. ContentView shares this file with them, hence the indirection.
+    var readerPreparation: (needs: (UUID) -> Bool, run: (UUID, @escaping () -> Void) -> Void)?
+
+    func readerNeedsPreparation(_ documentId: UUID) -> Bool {
+        readerPreparation?.needs(documentId) ?? false
+    }
+
+    func prepareForReading(_ documentId: UUID, completion: @escaping () -> Void) {
+        guard let readerPreparation else { completion(); return }
+        readerPreparation.run(documentId, completion)
+    }
     
     private init() {
         refresh()

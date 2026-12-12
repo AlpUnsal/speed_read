@@ -37,7 +37,18 @@ struct ContentView: View {
                 .ignoresSafeArea()
             
             if isReading, let doc = currentDocument {
-                if let text = libraryManager.loadContent(for: doc.id) {
+                if libraryManager.readerNeedsPreparation(doc.id) {
+                    // Saved positions from an older tokenizer: re-map them
+                    // first (well under a second), then open from the
+                    // re-mapped document.
+                    Color.clear.onAppear {
+                        libraryManager.prepareForReading(doc.id) {
+                            if currentDocument?.id == doc.id {
+                                currentDocument = libraryManager.documents.first { $0.id == doc.id } ?? doc
+                            }
+                        }
+                    }
+                } else if let text = libraryManager.loadContent(for: doc.id) {
                     RSVPView(
                         text: text,
                         documentId: doc.id,
