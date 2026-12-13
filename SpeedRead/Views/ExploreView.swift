@@ -228,8 +228,12 @@ struct ExploreView: View {
                         }
                     }
                     .padding(.horizontal, 24)
+                    // Inside the row's content so it finds the row's own
+                    // scroll view, not the list around it.
+                    .background(CarouselPagerHandoff {
+                        NotificationCenter.default.post(name: NSNotification.Name("SwitchToHomeTab"), object: nil)
+                    })
                 }
-                .background(ScrollViewLeftEdgePassThrough())
             }
         }
     }
@@ -274,102 +278,6 @@ struct ExploreView: View {
             userInfo["coverURL"] = coverURL
         }
         NotificationCenter.default.post(name: NSNotification.Name("DownloadAndReadBook"), object: nil, userInfo: userInfo)
-    }
-}
-
-// MARK: - Scroll Edge Pass-Through
-/// Runs a pan gesture recognizer simultaneously with horizontal ScrollViews.
-/// Detects when the user drags a horizontal scroll view past its left edge
-/// and programmatically switches to the Home tab.
-///
-/// Uses the scroll view's own rubber-band bounce: when contentOffset.x goes
-/// below a negative threshold while the user is actively dragging, we know
-/// they're trying to swipe past the edge. This avoids all gesture-recognizer
-/// priority conflicts because we never add a competing gesture — we just
-/// observe the scroll view's native behavior.
-struct ScrollViewLeftEdgePassThrough: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        DispatchQueue.main.async {
-            guard let scrollView = Self.findHorizontalScrollView(from: uiView) else { return }
-            if context.coordinator.attachedScrollView !== scrollView {
-                context.coordinator.attach(to: scrollView)
-            }
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    private static func findHorizontalScrollView(from view: UIView) -> UIScrollView? {
-        var current: UIView? = view
-        while let parent = current?.superview {
-            if let scrollView = parent as? UIScrollView,
-               scrollView.contentSize.width > 0 {
-                return scrollView
-            }
-            current = parent
-        }
-        return nil
-    }
-
-    class Coordinator: NSObject {
-        weak var attachedScrollView: UIScrollView?
-        private var observation: NSKeyValueObservation?
-        private var didTrigger = false
-
-        func attach(to scrollView: UIScrollView) {
-            observation?.invalidate()
-            attachedScrollView = scrollView
-
-            // Bounces MUST be on — we use the rubber-band overshoot as our signal
-            scrollView.bounces = true
-            scrollView.alwaysBounceHorizontal = true
-
-            observation = scrollView.observe(\.contentOffset, options: [.new]) {
-                [weak self] sv, _ in
-                self?.handleScroll(sv)
-            }
-        }
-
-        private func handleScroll(_ scrollView: UIScrollView) {
-            guard !didTrigger else { return }
-
-            // Only act when the user is actively dragging (finger on screen).
-            // This ignores deceleration overshoots — e.g. flicking the books
-            // back to the start won't accidentally trigger a tab switch.
-            guard scrollView.isDragging else { return }
-
-            // Rubber-band damping stiffens fast — the old -80 threshold
-            // needed nearly a full screen of finger travel. Trigger on a
-            // modest overscroll while the finger is still actively pulling
-            // right (velocity filters out drags that merely end at the
-            // edge), or on a deep overscroll regardless of speed.
-            let overscroll = scrollView.contentOffset.x
-            let rightwardVelocity = scrollView.panGestureRecognizer.velocity(in: scrollView).x
-            if overscroll < -35 && rightwardVelocity > 250 || overscroll < -70 {
-                didTrigger = true
-
-                // Kill the bounce so the books snap back to their resting spot
-                scrollView.isScrollEnabled = false
-                scrollView.setContentOffset(.zero, animated: false)
-                scrollView.isScrollEnabled = true
-
-                NotificationCenter.default.post(
-                    name: NSNotification.Name("SwitchToHomeTab"), object: nil)
-
-                // Cooldown — prevent re-triggering while the tab animates
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    [weak self] in
-                    self?.didTrigger = false
-                }
-            }
-        }
     }
 }
 

@@ -12,6 +12,11 @@ final class PagerProgress: ObservableObject {
     /// The UIKit paging scroll view backing the TabView (set by the observer).
     weak var scrollView: UIScrollView?
 
+    /// True while something other than the pager's own pan moves the pages
+    /// under the user's finger (CarouselPagerHandoff), so the tab bar
+    /// follows it like a normal swipe.
+    static var externalDrag = false
+
     /// Moves the pages directly to a fractional page index, so dragging on
     /// the tab bar pill scrubs the pages along with the finger.
     func scrub(to page: CGFloat) {
@@ -79,6 +84,10 @@ struct PagerProgressObserver: UIViewRepresentable {
                   let pagerView = Self.findPager(in: window) else { return }
             scrollView = pagerView
             pager.scrollView = pagerView
+            // No rubber-band past the first or last tab: there's nothing
+            // there, and on Explore (the last page) it let a leftward swipe
+            // drag the whole page off to the side.
+            pagerView.bounces = false
             observation = pagerView.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
                 DispatchQueue.main.async { self?.update(scrollView) }
             }
@@ -99,6 +108,7 @@ struct PagerProgressObserver: UIViewRepresentable {
             // Programmatic scrolls from tapping a tab are animated by the
             // tab bar itself.
             let userDriven = scrollView.isTracking || scrollView.isDragging || scrollView.isDecelerating
+                || PagerProgress.externalDrag
             if userDriven {
                 let value = scrollView.contentOffset.x / width
                 if pager.progress != value { pager.progress = value }
