@@ -46,11 +46,6 @@ class RSVPViewModel: ObservableObject {
     @Published var navigationPoints: [NavigationPoint] = []
     @Published var currentNavigationPoint: NavigationPoint?
     
-    // MARK: - Search Properties
-    @Published var searchResults: [SearchResult] = []
-    @Published var currentSearchIndex: Int?
-    private var searchQuery: String = ""
-    
     // MARK: - Word Layout Data
     struct WordLayoutData: Equatable {
         let word: String
@@ -659,7 +654,7 @@ class RSVPViewModel: ObservableObject {
     private func snippet(at index: Int) -> String {
         guard index >= 0, index < words.count else { return "" }
         let end = min(index + 8, words.count)
-        return words[index..<end].joined(separator: " ")
+        return words[index..<end].map { RaisedText.displayed($0, showMarkers: false) }.joined(separator: " ")
     }
 
     /// Record a snapshot into the live history (same dedupe/cap as
@@ -839,72 +834,5 @@ class RSVPViewModel: ObservableObject {
     /// Jump to a specific navigation point
     func jumpToNavigationPoint(_ point: NavigationPoint) {
         goToIndex(point.wordStartIndex)
-    }
-    
-    // MARK: - Search Methods
-    
-    /// Search for a query in the document
-    func search(query: String) {
-        searchQuery = query
-        if query.isEmpty {
-            searchResults = []
-            currentSearchIndex = nil
-            return
-        }
-        
-        searchResults = WordSearcher.search(query: query, in: words, caseSensitive: false)
-        
-        // Find nearest result to current position
-        if !searchResults.isEmpty {
-            currentSearchIndex = searchResults.enumerated().min(by: { 
-                abs($0.element.wordIndex - currentIndex) < abs($1.element.wordIndex - currentIndex) 
-            })?.offset ?? 0
-        } else {
-            currentSearchIndex = nil
-        }
-    }
-    
-    /// Jump to the next search result
-    func jumpToNextSearchResult() {
-        guard !searchResults.isEmpty else { return }
-        
-        if let current = currentSearchIndex {
-            currentSearchIndex = (current + 1) % searchResults.count
-        } else {
-            currentSearchIndex = 0
-        }
-        
-        if let index = currentSearchIndex {
-            goToIndex(searchResults[index].wordIndex)
-        }
-    }
-    
-    /// Jump to the previous search result
-    func jumpToPreviousSearchResult() {
-        guard !searchResults.isEmpty else { return }
-        
-        if let current = currentSearchIndex {
-            currentSearchIndex = current > 0 ? current - 1 : searchResults.count - 1
-        } else {
-            currentSearchIndex = searchResults.count - 1
-        }
-        
-        if let index = currentSearchIndex {
-            goToIndex(searchResults[index].wordIndex)
-        }
-    }
-    
-    /// Jump to a specific search result
-    func jumpToSearchResult(at index: Int) {
-        guard index >= 0 && index < searchResults.count else { return }
-        currentSearchIndex = index
-        goToIndex(searchResults[index].wordIndex)
-    }
-    
-    /// Clear search state
-    func clearSearch() {
-        searchQuery = ""
-        searchResults = []
-        currentSearchIndex = nil
     }
 }

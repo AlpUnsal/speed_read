@@ -6,6 +6,7 @@ struct ContentView: View {
     @ObservedObject var deviceScanner = DeviceBookScanner.shared
     @State private var showDocumentPicker = false
     @State private var showSettings = false
+    @Namespace private var settingsTransition
     @State private var showLibrary = false
     @State private var currentDocument: ReadingDocument? = nil
     @State private var isReading = false
@@ -37,6 +38,9 @@ struct ContentView: View {
                 .ignoresSafeArea()
             
             if isReading, let doc = currentDocument {
+                Color.clear
+                    .onAppear { libraryManager.openDocumentId = doc.id }
+                    .onDisappear { if libraryManager.openDocumentId == doc.id { libraryManager.openDocumentId = nil } }
                 if libraryManager.readerNeedsPreparation(doc.id) {
                     // Saved positions from an older tokenizer: re-map them
                     // first (well under a second), then open from the
@@ -86,7 +90,8 @@ struct ContentView: View {
                             showSettings: $showSettings,
                             showContent: $showContent,
                             currentDocument: $currentDocument,
-                            isReading: $isReading
+                            isReading: $isReading,
+                            settingsTransition: settingsTransition
                         )
                         .tag(1)
                         
@@ -180,6 +185,7 @@ struct ContentView: View {
             SettingsView()
                 .presentationDragIndicator(.visible)
                 .presentationBackground(settings.backgroundColor)
+                .navigationTransition(.zoom(sourceID: SettingsTransitionSource.id, in: settingsTransition))
         }
         .sheet(item: $documentToAssignFolder) { doc in
             FolderSelectionView(

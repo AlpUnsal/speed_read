@@ -31,6 +31,14 @@ struct RSVPView: View {
     /// restores the exact saved line (reopen), instead of the switch-style
     /// paragraph-at-top + highlight.
     @State private var restoreExactLineOnEntry = true
+    /// A new book (never opened, still at word 0) opens its contents full
+    /// height once loaded, so the reader picks where to start.
+    @State private var opensContentsOnLoad: Bool
+    @State private var chapterListDetent: PresentationDetent = .medium
+    @State private var appearedAt = Date()
+    /// Sheets (contents, search, settings) zoom out of, and back into, the
+    /// button that opened them.
+    @Namespace private var chapterListTransition
     /// Measured width of the top bar's trailing icon group.
 
     init(text: String, documentId: UUID?, startIndex: Int, initialWPM: Double, isSampleText: Bool = false, onExit: @escaping () -> Void) {
@@ -49,6 +57,10 @@ struct RSVPView: View {
             LibraryManager.shared.documents.first(where: { $0.id == id })?.readerMode
         }
         _currentMode = State(initialValue: isSampleText ? .rsvp : (documentMode ?? SettingsManager.shared.readerMode))
+
+        let document = documentId.flatMap { id in LibraryManager.shared.documents.first(where: { $0.id == id }) }
+        _opensContentsOnLoad = State(initialValue: !isSampleText
+            && document.map { !$0.hasBeenOpened && $0.currentWordIndex == 0 && startIndex == 0 } == true)
     }
     
     @State private var currentWPMDisplay: Double? = nil
@@ -281,6 +293,9 @@ struct RSVPView: View {
                                     .frame(width: 44, height: 44)
                                     .contentShape(Circle())
                                     .glassBackground(in: Circle(), legacyMaterial: false)
+                                    .matchedTransitionSource(id: Self.settingsSourceID, in: chapterListTransition) { source in
+                                        source.clipShape(RoundedRectangle(cornerRadius: 22))
+                                    }
                             }
                             .accessibilityLabel("More")
                             .padding(.trailing, chromeEdgeInset)
@@ -301,19 +316,7 @@ struct RSVPView: View {
                     if currentMode != .reading {
                         HStack(spacing: chromeBottomSpacing) {
                             // Sections button (opens chapter/heading list)
-                            Button(action: {
-                                viewModel.pause()
-                                uiHideTimer?.invalidate()
-                                withAnimation { showUI = true }
-                                showChapterList = true
-                            }) {
-                                Image(systemName: "list.bullet")
-                                    .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(chromeIconColor)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(ScaleButtonStyle())
+                            sectionsButton(size: 44)
                             
                             // Skip backward 10 seconds
                             Button(action: {
@@ -365,19 +368,7 @@ struct RSVPView: View {
                             .buttonStyle(ScaleButtonStyle())
                             
                             // Search button
-                            Button(action: {
-                                viewModel.pause()
-                                uiHideTimer?.invalidate()
-                                withAnimation { showUI = true }
-                                showSearch = true
-                            }) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(chromeIconColor)
-                                    .frame(width: 44, height: 44)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(ScaleButtonStyle())
+                            searchButton(size: 44)
 
                         }
                         .padding(.horizontal, chromeGroupPadding * 4)
@@ -390,34 +381,10 @@ struct RSVPView: View {
                         // Controls for reading mode - [Sections] [Search]
                         HStack(spacing: chromeReadingSpacing) {
                             // Sections button
-                            Button(action: {
-                                viewModel.pause()
-                                uiHideTimer?.invalidate()
-                                withAnimation { showUI = true }
-                                showChapterList = true
-                            }) {
-                                Image(systemName: "list.bullet")
-                                    .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(chromeIconColor)
-                                    .frame(width: 50, height: 50)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(ScaleButtonStyle())
+                            sectionsButton(size: 50)
                             
                             // Search button
-                            Button(action: {
-                                viewModel.pause()
-                                uiHideTimer?.invalidate()
-                                withAnimation { showUI = true }
-                                showSearch = true
-                            }) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 20, weight: .light))
-                                    .foregroundColor(chromeIconColor)
-                                    .frame(width: 50, height: 50)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(ScaleButtonStyle())
+                            searchButton(size: 50)
                         }
                         .modifier(ReadingBottomBarBackground(color: settings.backgroundColor))
                         .frame(maxWidth: .infinity)
@@ -1024,6 +991,7 @@ struct RSVPView: View {
                 // Mark the view as active — any post-load callbacks will check this
                 // flag before doing work, so late-firing completions after exit are no-ops.
                 isViewActive = true
+                appearedAt = Date()
 
                 // The global default only picks the mode for a book's FIRST
                 // open; from then on the book keeps whatever mode it was last
@@ -1096,6 +1064,7 @@ struct RSVPView: View {
                         } else {
                             viewModel.setFigureAnnotations(doc.figureAnnotations)
                         }
+                        openContentsIfNewBook()
                     } else {
                         // Generate page-based navigation for documents without stored nav points
                         let pages = PageChunker.createPages(from: viewModel.words)
@@ -1185,9 +1154,7 @@ struct RSVPView: View {
             }
             .statusBarHidden(!showUI)
             .sheet(isPresented: $showChapterList) {
-                ChapterListView(viewModel: viewModel, isPresented: $showChapterList)
-                    .presentationDragIndicator(.visible)
-                    .presentationBackground(settings.backgroundColor)
+                chapterListSheet()
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView(
@@ -1198,8 +1165,9 @@ struct RSVPView: View {
                 )
                     .presentationDragIndicator(.visible)
                     .presentationBackground(settings.backgroundColor)
+                    .navigationTransition(.zoom(sourceID: Self.settingsSourceID, in: chapterListTransition))
             }
-            .fullScreenCover(isPresented: $showSearch) {
+            .sheet(isPresented: $showSearch) {
                 wordSearchCover()
             }
         }
@@ -1303,6 +1271,85 @@ struct RSVPView: View {
         }
     }
     
+    private static let chapterListSourceID = "chapterList"
+    private static let searchSourceID = "search"
+    private static let settingsSourceID = "settings"
+
+    /// Opens search; the sheet zooms out of this button and back in.
+    private func searchButton(size: CGFloat) -> some View {
+        Button(action: {
+            viewModel.pause()
+            uiHideTimer?.invalidate()
+            withAnimation { showUI = true }
+            showSearch = true
+        }) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 20, weight: .light))
+                .foregroundColor(chromeIconColor)
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ScaleButtonStyle())
+        .matchedTransitionSource(id: Self.searchSourceID, in: chapterListTransition) { source in
+            source.clipShape(RoundedRectangle(cornerRadius: size / 2))
+        }
+    }
+
+    /// Opens the contents; the sheet zooms out of this button and back in.
+    private func sectionsButton(size: CGFloat) -> some View {
+        Button(action: {
+            viewModel.pause()
+            uiHideTimer?.invalidate()
+            withAnimation { showUI = true }
+            chapterListDetent = .medium
+            showChapterList = true
+        }) {
+            Image(systemName: "list.bullet")
+                .font(.system(size: 20, weight: .light))
+                .foregroundColor(chromeIconColor)
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(ScaleButtonStyle())
+        .matchedTransitionSource(id: Self.chapterListSourceID, in: chapterListTransition) { source in
+            source.clipShape(RoundedRectangle(cornerRadius: size / 2))
+        }
+    }
+
+    private func chapterListSheet() -> some View {
+        ChapterListView(viewModel: viewModel, isPresented: $showChapterList, bookTitle: bookTitle)
+            .presentationDetents([.medium, .large], selection: $chapterListDetent)
+            .navigationTransition(.zoom(sourceID: Self.chapterListSourceID, in: chapterListTransition))
+            .presentationDragIndicator(.visible)
+            .presentationBackground(settings.backgroundColor)
+    }
+
+    private var bookTitle: String? {
+        guard !isSampleText, let documentId else { return nil }
+        return LibraryManager.shared.documents.first(where: { $0.id == documentId })?.name
+    }
+
+    /// First open of a new book: once the reader is on screen, bring up the
+    /// contents full height (zooming out of the Sections button) so the
+    /// reader chooses where to start. Dismissing it keeps word 0. Books
+    /// with only word-count pages have nothing to choose from.
+    private func openContentsIfNewBook() {
+        guard opensContentsOnLoad else { return }
+        opensContentsOnLoad = false
+        let realEntries = viewModel.navigationPoints.filter { $0.type != .page }
+        guard realEntries.count >= 2, viewModel.currentIndex == 0 else { return }
+        // Wait out the reader's push transition, but no longer: a big book
+        // may already have spent that long tokenizing.
+        let wait = max(0.1, 0.45 - Date().timeIntervalSince(appearedAt))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+            guard isViewActive, !showChapterList, !viewModel.isPlaying else { return }
+            uiHideTimer?.invalidate()
+            withAnimation { showUI = true }
+            chapterListDetent = .large
+            showChapterList = true
+        }
+    }
+
     private func saveProgressAndExit() {
         saveProgress()
         onExit()
@@ -1501,9 +1548,14 @@ struct RSVPView: View {
     private func wordSearchCover() -> some View {
         WordSearchView(
             viewModel: viewModel,
-            isPresented: $showSearch
+            isPresented: $showSearch,
+            documentId: isSampleText ? nil : documentId,
+            bookTitle: bookTitle
         )
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
         .presentationBackground(settings.backgroundColor)
+        .navigationTransition(.zoom(sourceID: Self.searchSourceID, in: chapterListTransition))
     }
     
     @ViewBuilder

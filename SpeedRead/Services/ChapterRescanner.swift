@@ -43,16 +43,22 @@ enum ChapterRescanner {
 
     enum Failure: Error, Equatable {
         case positionNotFound
+        case originalUnavailable
     }
 
-    static func plan(for doc: ReadingDocument, storedText: String) -> Result<Plan, Failure> {
+    /// - originalOnly: only re-read the original file (no stored-text fallback).
+    static func plan(for doc: ReadingDocument, storedText: String, originalOnly: Bool = false) -> Result<Plan, Failure> {
         let oldWords = TextTokenizer.tokenizeParagraphs(storedText).words
 
         var candidates: [(result: DocumentParser.ParseResult, fromOriginal: Bool)] = []
         if let original = parseOriginalFile(bookmark: doc.sourceBookmark), !original.text.isEmpty {
             candidates.append((original, true))
+        } else if originalOnly {
+            return .failure(.originalUnavailable)
         }
-        candidates.append((DocumentParser.reprocessStoredText(storedText, navigationPoints: doc.navigationPoints), false))
+        if !originalOnly {
+            candidates.append((DocumentParser.reprocessStoredText(storedText, navigationPoints: doc.navigationPoints), false))
+        }
 
         for candidate in candidates {
             if let plan = makePlan(doc: doc, storedText: storedText, oldWords: oldWords,
@@ -209,7 +215,11 @@ struct PositionMapper {
     // MARK: - Private
 
     private static func normalize(_ word: String) -> String {
-        String(word.lowercased().filter { $0.isLetter || $0.isNumber })
+        // Compatibility-fold so a word matches across parser versions that
+        // render super/subscripts differently ("memory²³" / "memory23", "CO₂" / "CO2").
+        let folded = word.unicodeScalars.contains { $0.value > 0x7F }
+            ? word.precomposedStringWithCompatibilityMapping : word
+        return String(folded.lowercased().filter { $0.isLetter || $0.isNumber })
     }
 
     private static func contentWords(_ tokens: [String]) -> ([String], [Int], [Int]) {

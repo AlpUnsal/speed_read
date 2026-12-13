@@ -28,6 +28,10 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
     /// `TextTokenizer.currentVersion` the stored word indices were made with
     /// (nil = 1). Older books are re-mapped by `migrateTokenization`.
     var tokenizerVersion: Int?
+    /// `DocumentParser.currentVersion` the stored text came from (nil = 1).
+    /// Older books are re-read from their original file when it's still
+    /// reachable (`upgradeTextFromOriginals`).
+    var parserVersion: Int?
 
     // Used ONLY during migration from old JSON format, ignored during encoding
     var migrationContent: String?
@@ -95,6 +99,7 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
         self.readerMode = nil
         self.rarityFamiliarity = nil
         self.tokenizerVersion = TextTokenizer.currentVersion
+        self.parserVersion = DocumentParser.currentVersion
 
         // Use provided navigation points, or generate page-based navigation
         if let navPoints = navigationPoints, !navPoints.isEmpty {
@@ -105,7 +110,7 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
     }
     
     enum CodingKeys: String, CodingKey {
-        case id, name, originalName, excerpt, currentWordIndex, totalWords, lastReadDate, wordsPerMinute, sourceBookmark, navigationPoints, figureAnnotations, folderId, hasBeenOpened, hiddenFromRecents, positionHistory, readerMode, rarityFamiliarity, contentRevision, tokenizerVersion
+        case id, name, originalName, excerpt, currentWordIndex, totalWords, lastReadDate, wordsPerMinute, sourceBookmark, navigationPoints, figureAnnotations, folderId, hasBeenOpened, hiddenFromRecents, positionHistory, readerMode, rarityFamiliarity, contentRevision, tokenizerVersion, parserVersion
         // migrationContent is intentionally omitted so it doesn't get saved back to JSON
     }
     
@@ -162,6 +167,7 @@ struct ReadingDocument: Codable, Identifiable, Equatable {
 
         // Tokenizer version of the stored indices (nil = 1, pre-versioning)
         tokenizerVersion = try? container.decodeIfPresent(Int.self, forKey: .tokenizerVersion)
+        parserVersion = try? container.decodeIfPresent(Int.self, forKey: .parserVersion)
         
         // Migration support: decode old 'content' key using a dynamic coding key
         let dynamicContainer = try decoder.container(keyedBy: DynamicCodingKeys.self)
@@ -291,6 +297,16 @@ class LibraryManager: ObservableObject {
         guard let readerPreparation else { completion(); return }
         readerPreparation.run(documentId, completion)
     }
+
+    /// The book open in the reader, if any (set by ContentView). Background
+    /// text upgrades never swap the text of the open book.
+    var openDocumentId: UUID? {
+        didSet {
+            if oldValue != nil, openDocumentId == nil { readerClosed?() }
+        }
+    }
+    /// Called when the reader closes (app-only, set at launch).
+    var readerClosed: (() -> Void)?
     
     private init() {
         refresh()

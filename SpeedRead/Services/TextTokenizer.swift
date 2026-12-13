@@ -587,6 +587,8 @@ struct TextTokenizer {
     /// At 600-800+ WPM the floors kick in, guaranteeing a noticeable pause.
     static func pauseDelay(for word: String, wpm: Double = 300) -> Double {
         let base = 60000.0 / wpm
+        // A trailing citation marker ("again.”⁹") must not hide the period.
+        let word = RaisedText.displayed(word, showMarkers: false)
 
         let meaningfulChar = lastMeaningfulCharacter(of: word)
 
@@ -625,17 +627,22 @@ struct TextTokenizer {
     /// Last character of `word` that isn't a closing quote/bracket.
     private static func lastMeaningfulCharacter(of word: String) -> Character? {
         for char in word.reversed() {
-            if let scalar = char.unicodeScalars.first, !wordClosingPunctuation.contains(scalar) {
+            if let scalar = char.unicodeScalars.first, !wordClosingPunctuation.contains(scalar),
+               !trailingNoteMarks.contains(scalar) {
                 return char
             }
         }
         return nil
     }
 
+    /// Superscript note numbers after the punctuation ("end.¹²", "said.”*")
+    /// don't change how the word ends.
+    private static let trailingNoteMarks = CharacterSet(charactersIn: "⁰¹²³⁴⁵⁶⁷⁸⁹⁻*†‡§\u{2063}")
+
     /// True when the word ends a sentence — ., ! or ?, possibly wrapped in
     /// closing quotes/brackets (e.g. `dog."` or `there!)`).
     static func endsSentence(_ word: String) -> Bool {
-        switch lastMeaningfulCharacter(of: word) {
+        switch lastMeaningfulCharacter(of: RaisedText.displayed(word, showMarkers: false)) {
         case ".", "!", "?", "\u{2026}": return true
         default: return false
         }

@@ -70,6 +70,12 @@ struct HTMLHelper {
     /// Uses XMLParser so only block-level element boundaries produce `\n\n`.
     /// Inline elements (`<span>`, `<em>`, `<a>`, etc.) do NOT create line breaks.
     static func extractTextFromHTMLStructured(_ html: String) -> String {
+        extractTextFromHTMLStructuredWithNotes(html).text
+    }
+
+    /// Same, plus whether the HTML links to notes (evidence that marked
+    /// citation superscripts may be hidden — see RaisedText).
+    static func extractTextFromHTMLStructuredWithNotes(_ html: String) -> (text: String, sawNoteLink: Bool) {
         // Pre-process: replace HTML entities that aren't valid in XML
         // XMLParser only understands &amp; &lt; &gt; &quot; &apos;
         var xmlSafe = html
@@ -111,12 +117,12 @@ struct HTMLHelper {
             parser.delegate = delegate
             parser.shouldProcessNamespaces = true
             if parser.parse() {
-                return delegate.postProcessedResult()
+                return (delegate.postProcessedResult(), delegate.sawNoteLink)
             }
         }
 
         // Fallback: regex-based tag stripping for malformed HTML
-        return extractTextFromHTMLFallback(html)
+        return (extractTextFromHTMLFallback(html), false)
     }
 
     /// Regex fallback for malformed HTML that XMLParser can't handle
@@ -224,6 +230,25 @@ private class StructuredHTMLParserDelegate: NSObject, XMLParserDelegate {
     /// Elements whose text content should be discarded
     private let skipElements: Set<String> = ["style", "script", "head"]
 
+    // Superscripts/subscripts (<sup>, <sub>, CSS vertical-align, note links):
+    // their text is collected, then rendered by RaisedText when the outermost
+    // one closes. `scriptStack` mirrors open elements so each end tag knows
+    // what its start tag opened.
+    private enum Opened { case plain, sup, sub, link(isNote: Bool), noteLink }
+    private var scriptStack: [Opened] = []
+    private var captureDepth = 0
+    private var captureKind: RaisedText.Kind = .superscript
+    private var captureBuffer = ""
+    private var captureIsNote = false
+    private var captureTentative = false
+    private var skipLeadingSpace = false
+    /// Note links / noterefs seen — evidence the book has notes.
+    private(set) var sawNoteLink = false
+
+    private var insideNoteLink: Bool {
+        scriptStack.contains { if case .link(true) = $0 { return true }; if case .noteLink = $0 { return true }; return false }
+    }
+
     init(blockElements: Set<String>) {
         self.blockElements = blockElements
     }
@@ -235,6 +260,40 @@ private class StructuredHTMLParserDelegate: NSObject, XMLParserDelegate {
         if skipElements.contains(name) {
             skipContent = true
             return
+        }
+
+        let epubType = (attributeDict["epub:type"] ?? attributeDict["type"] ?? "").lowercased()
+        let style = (attributeDict["style"] ?? "").lowercased().replacingOccurrences(of: " ", with: "")
+        let opened: Opened
+        if name == "sup" || style.contains("vertical-align:super") {
+            opened = .sup
+        } else if name == "sub" || style.contains("vertical-align:sub") {
+            opened = .sub
+        } else if name == "a" {
+            let href = attributeDict["href"] ?? ""
+            let isNote = epubType.contains("noteref") || (href.contains("#") && !href.hasPrefix("http"))
+            opened = epubType.contains("noteref") ? .noteLink : .link(isNote: isNote)
+        } else {
+            opened = .plain
+        }
+        scriptStack.append(opened)
+        switch opened {
+        case .sup, .sub, .noteLink, .link(isNote: true):
+            if captureDepth == 0 {
+                captureKind = { if case .sub = opened { return .`subscript` }; return .superscript }()
+                captureBuffer = ""
+                captureIsNote = insideNoteLink
+                // A bare in-book link (no <sup>, no noteref type) is only a
+                // note marker if its text looks like one — decided at its end.
+                if case .link = opened { captureTentative = true } else { captureTentative = false }
+            } else if captureTentative, !({ if case .link = opened { return true }; return false }()) {
+                captureTentative = false
+                if case .sub = opened { captureKind = .`subscript` }
+            }
+            if case .noteLink = opened { captureIsNote = true }
+            captureDepth += 1
+        default:
+            break
         }
 
         // Opening a block element also means we're at a boundary — skip preceding whitespace
@@ -257,6 +316,16 @@ private class StructuredHTMLParserDelegate: NSObject, XMLParserDelegate {
             return
         }
 
+        if let opened = scriptStack.popLast() {
+            switch opened {
+            case .sup, .sub, .noteLink, .link(isNote: true):
+                captureDepth -= 1
+                if captureDepth == 0 { flushCapture() }
+            default:
+                break
+            }
+        }
+
         // Block-level element end → paragraph boundary
         // Only add if buffer doesn't already end with a newline (prevents nested block duplication)
         if blockElements.contains(name) {
@@ -271,8 +340,46 @@ private class StructuredHTMLParserDelegate: NSObject, XMLParserDelegate {
         }
     }
 
+    private static let bareNoteLabel = try! NSRegularExpression(pattern: "^\\s*[\\[(]?([0-9]{1,3}|[*†‡§]{1,3}|[a-z])[\\])]?\\s*$")
+
+    private func flushCapture() {
+        var raw = captureBuffer
+        captureBuffer = ""
+        if captureTentative {
+            captureTentative = false
+            let ns = raw as NSString
+            guard let m = Self.bareNoteLabel.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)) else {
+                appendPlain(raw)   // an ordinary cross-reference link
+                return
+            }
+            raw = ns.substring(with: m.range(at: 1))
+            captureIsNote = true
+        }
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            textBuffer.append(raw)
+            return
+        }
+        let rendered = RaisedText.render(raw, kind: captureKind, before: textBuffer, isNoteLink: captureIsNote)
+        if rendered.glue {
+            while let last = textBuffer.last, last == " " || last == "\t" { textBuffer.removeLast() }
+        }
+        textBuffer.append(rendered.text)
+        if captureIsNote { sawNoteLink = true }
+        skipLeadingSpace = rendered.glueNext
+        afterBlock = false
+    }
+
+    private func appendPlain(_ string: String) {
+        textBuffer.append(string.replacingOccurrences(of: "\n", with: " "))
+        afterBlock = false
+    }
+
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         guard !skipContent else { return }
+        if captureDepth > 0 {
+            captureBuffer.append(string)
+            return
+        }
 
         // Skip whitespace-only text nodes between block elements (HTML indentation)
         if afterBlock {
@@ -283,7 +390,12 @@ private class StructuredHTMLParserDelegate: NSObject, XMLParserDelegate {
 
         // In HTML, newlines within text content are treated as spaces.
         // Replace them here so only our intentional \n (from <br>) and \n\n (from block boundaries) survive.
-        let normalized = string.replacingOccurrences(of: "\n", with: " ")
+        var normalized = string.replacingOccurrences(of: "\n", with: " ")
+        if skipLeadingSpace {
+            normalized = String(normalized.drop { $0 == " " || $0 == "\t" })
+            if normalized.isEmpty { return }
+            skipLeadingSpace = false
+        }
         textBuffer.append(normalized)
     }
 

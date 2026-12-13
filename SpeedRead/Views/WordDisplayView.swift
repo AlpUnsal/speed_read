@@ -82,8 +82,14 @@ struct WordDisplayView: View {
         }
     }
     
+    /// The word as shown: citation markers hidden or unwrapped per settings.
+    private var shownWord: String {
+        RaisedText.displayed(word, showMarkers: settings.showCitationMarkers)
+    }
+
     private var wordContent: some View {
-        HStack(spacing: 0) {
+        let word = shownWord
+        return HStack(spacing: 0) {
             ForEach(Array(word.enumerated()), id: \.offset) { index, character in
                 let isORP = (index == FontMetricsCache.orpIndex(for: word))
                 Text(String(character))
@@ -117,6 +123,7 @@ struct WordDisplayView: View {
     private func calculateXPosition(in geometry: GeometryProxy) -> CGFloat {
         // Anchor point is offset left of center for better visual balance
         let anchorX = geometry.size.width * 0.325
+        let word = shownWord
 
         guard word.count > 1 else {
             return anchorX
@@ -130,12 +137,12 @@ struct WordDisplayView: View {
     
     /// Calculates distance from start of word to center of ORP character
     func calculateORPOffset() -> CGFloat {
-        return FontMetricsCache.shared.orpOffset(for: word, fontName: fontName, fontSize: fontSize)
+        return FontMetricsCache.shared.orpOffset(for: shownWord, fontName: fontName, fontSize: fontSize)
     }
     
     /// Dynamic font size based on word length
     static func fontSize(for word: String) -> CGFloat {
-        let length = word.count
+        let length = RaisedText.displayed(word, showMarkers: SettingsManager.shared.showCitationMarkers).count
         switch length {
         case 0...12: return 48
         case 13...18: return 36

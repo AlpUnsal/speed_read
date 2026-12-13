@@ -52,6 +52,9 @@ struct PDFParsingService {
         
         var currentWordCount = 0
         var pageWordCounts: [Int] = []
+        // Footnote labels seen at line starts — evidence the document has notes,
+        // so marked citation superscripts may be hidden (see RaisedText).
+        var hasNoteEvidence = false
         
         // --- ANCHOR DETECTION STATE ---
         // Known anchors to look for in the first few pages
@@ -85,10 +88,12 @@ struct PDFParsingService {
                 
                 var boundsForLine: [CGRect] = []
                 var lineStrings: [String] = []
+                var lineRanges: [NSRange] = []
 
                 (pageText as NSString).enumerateSubstrings(in: fullRange, options: .byLines) { line, substringRange, _, _ in
                     guard let line = line else { return }
                     lineStrings.append(line)
+                    lineRanges.append(substringRange)
                     
                     // We need the bounding box to check for headers/footers
                     guard let selections = page.selection(for: substringRange) else {
@@ -224,6 +229,12 @@ struct PDFParsingService {
                         }
                     }
                     
+                    // Superscripts/subscripts as real characters ("CO₂", "memory²")
+                    // instead of being flattened into the word.
+                    let renderedLine = PDFParsingService.renderRaisedText(
+                        attributedString, range: lineRanges[index], bodyFontSize: bodyFontSize,
+                        noteEvidence: &hasNoteEvidence)
+
                     // 3. Section Detection (Native)
                     if !isUsingOutline {
                          // A) LEARN STYLE (if not yet learned)
@@ -271,7 +282,8 @@ struct PDFParsingService {
                          if isHeading {
                              logger.info("✅ FOUND SECTION: '\(cleanLine)' (Size: \(lineFontSize))")
                              pageHeadings.append(InternalSection(
-                                title: cleanLine,
+                                title: RaisedText.displayed(renderedLine, showMarkers: false)
+                                    .trimmingCharacters(in: .whitespacesAndNewlines),
                                 pageIndex: i,
                                 wordOffsetOnPage: localWordCount,
                                 isFromOutline: false
@@ -280,7 +292,7 @@ struct PDFParsingService {
                     }
 
                     // 4. Process Words for RSVP
-                    let cleanedLine = PDFParsingService.removeCitations(from: line)
+                    let cleanedLine = PDFParsingService.removeCitations(from: renderedLine)
                     let words = cleanedLine.components(separatedBy: .whitespacesAndNewlines)
 
                     var lineWords: [String] = []
@@ -289,6 +301,15 @@ struct PDFParsingService {
                         if !trimmed.isEmpty {
                             localWords.append(word)
                             lineWords.append(word)
+                        } else if !word.isEmpty, word.count <= 2,
+                                  word.unicodeScalars.allSatisfy({ PDFParsingService.trailingPunctuation.contains($0) }) {
+                            // Stray closing punctuation ("package¹⁰⁻¹²⏎. Next", "5 %")
+                            // belongs to the word before it rather than being dropped.
+                            if !lineWords.isEmpty {
+                                lineWords[lineWords.count - 1] += word
+                            } else if let last = localTextSegments.last, last != "\n\n" {
+                                localTextSegments[localTextSegments.count - 1] = last + word
+                            }
                         }
                     }
 
@@ -575,6 +596,8 @@ struct PDFParsingService {
         }
         
         // logger.info("Returning Result with \(finalNavigationPoints.count) Nav Points and Text Length: \(fullText.count)")
+        // Removing marker brackets never changes word counts, so indices hold.
+        fullText = RaisedText.applyNoteGate(fullText, hasNoteEvidence: hasNoteEvidence)
         return (fullText, finalNavigationPoints, pdfTitle, figures, figureImages)
     }
 
@@ -588,6 +611,72 @@ struct PDFParsingService {
     }
     
     // MARK: - Helper Methods
+
+    private static let baselineOffsetKey = NSAttributedString.Key("CTBaselineOffset")
+    private static let trailingPunctuation = CharacterSet(charactersIn: ".,;:%)]!?\u{201D}\u{2019}")
+
+    /// A line's text with raised/lowered runs rendered by `RaisedText`. PDFKit
+    /// reports each run's baseline offset (positive = superscript, negative =
+    /// subscript); a run counts only when it is also set smaller than the line.
+    private static func renderRaisedText(_ attributed: NSAttributedString, range: NSRange,
+                                         bodyFontSize: CGFloat, noteEvidence: inout Bool) -> String {
+        let ns = attributed.string as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= ns.length else { return "" }
+        var hasOffset = false
+        var referenceSize: CGFloat = 0
+        attributed.enumerateAttributes(in: range) { attrs, _, _ in
+            let offset = (attrs[baselineOffsetKey] as? NSNumber)?.doubleValue ?? 0
+            if abs(offset) > 0.05 {
+                hasOffset = true
+            } else if let font = attrs[.font] as? UIFont {
+                referenceSize = max(referenceSize, font.pointSize)
+            }
+        }
+        guard hasOffset else { return ns.substring(with: range) }
+        if referenceSize == 0 { referenceSize = bodyFontSize }
+
+        var out = ""
+        var pending = ""
+        var pendingKind: RaisedText.Kind = .superscript
+        var skipLeadingSpace = false
+        func flush() {
+            guard !pending.isEmpty else { return }
+            let rendered = RaisedText.render(pending, kind: pendingKind, before: out)
+            if rendered.glue {
+                while let last = out.last, last == " " || last == "\t" { out.removeLast() }
+            }
+            out += rendered.text
+            if rendered.glueNext {
+                skipLeadingSpace = true
+            } else if pending.last?.isWhitespace == true {
+                out += " "
+            }
+            if rendered.isNoteEvidence { noteEvidence = true }
+            pending = ""
+        }
+        attributed.enumerateAttributes(in: range) { attrs, r, _ in
+            let piece = ns.substring(with: r)
+            let offset = (attrs[baselineOffsetKey] as? NSNumber)?.doubleValue ?? 0
+            let size = (attrs[.font] as? UIFont)?.pointSize ?? referenceSize
+            let raised = abs(offset) >= Double(referenceSize) * 0.1 && size <= referenceSize * 0.88
+            if raised {
+                let kind: RaisedText.Kind = offset > 0 ? .superscript : .`subscript`
+                if !pending.isEmpty && kind != pendingKind { flush() }
+                pendingKind = kind
+                pending += piece
+            } else {
+                flush()
+                var piece = Substring(piece)
+                if skipLeadingSpace {
+                    piece = piece.drop { $0 == " " || $0 == "\t" }
+                    if !piece.isEmpty { skipLeadingSpace = false }
+                }
+                out += piece
+            }
+        }
+        flush()
+        return out
+    }
     
     private static func removeCitations(from text: String) -> String {
         var result = text

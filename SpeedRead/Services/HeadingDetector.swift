@@ -192,9 +192,16 @@ struct HeadingDetector {
     private static func restLooksLikeTitle(_ rest: String) -> Bool {
         let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: " .:;-\u{2014}\u{2013}]"))
         guard let first = trimmed.unicodeScalars.first else { return true }
-        if CharacterSet.lowercaseLetters.contains(first) { return false }
         if trimmed.hasSuffix(",") || trimmed.hasSuffix(";") { return false }
-        return trimmed.split(separator: " ").count <= 12
+        guard trimmed.split(separator: " ").count <= 12 else { return false }
+        if CharacterSet.lowercaseLetters.contains(first) {
+            // A subtitle after a dash or colon may open with a small word,
+            // as in "Book the Second—the Golden Thread"; a sentence won't be
+            // in title case.
+            let opensWithSeparator = rest.drop(while: { $0 == " " }).first.map { ":\u{2014}\u{2013}-".contains($0) } ?? false
+            return opensWithSeparator && isTitleCase(trimmed)
+        }
+        return true
     }
 
     private static func isTitleCase(_ s: String) -> Bool {

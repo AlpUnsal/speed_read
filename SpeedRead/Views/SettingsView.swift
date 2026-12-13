@@ -93,6 +93,8 @@ struct SettingsView: View {
                     }
                 }
                 SettingsDivider()
+                SettingsToggleRow(title: "Show Citation Numbers", isOn: $settings.showCitationMarkers)
+                SettingsDivider()
                 NavigationLink(value: SettingsPage.speedReading) {
                     SettingsNavigationRow(title: "Speed Reading",
                                           value: settings.smartPacing

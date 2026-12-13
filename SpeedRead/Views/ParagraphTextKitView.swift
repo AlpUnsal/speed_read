@@ -99,7 +99,7 @@ struct ParagraphTextKitView: UIViewRepresentable {
                                 tracking: CGFloat, lineSpacing: CGFloat,
                                 alignment: NSTextAlignment, width: CGFloat) -> CGFloat {
         guard width > 0, !text.isEmpty else { return 0 }
-        let key = "\(text.count)|\(text.hashValue)|\(fontName)|\(fontSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(width)"
+        let key = "\(text.count)|\(text.hashValue)|\(fontName)|\(fontSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(width)|\(SettingsManager.shared.showCitationMarkers)"
         if let cached = heightCache[key] { return cached }
 
         measuringStorage.setAttributedString(attributedString(
@@ -125,12 +125,24 @@ struct ParagraphTextKitView: UIViewRepresentable {
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineSpacing = lineSpacing
         paragraphStyle.alignment = alignment
-        return NSAttributedString(string: text, attributes: [
+        let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: textColor,
             .kern: tracking,
             .paragraphStyle: paragraphStyle
-        ])
+        ]
+        let hidden = RaisedText.hiddenRanges(in: text, showMarkers: SettingsManager.shared.showCitationMarkers)
+        guard !hidden.isEmpty else { return NSAttributedString(string: text, attributes: attributes) }
+        // Hidden citation markers stay in the text (token ranges must match
+        // the global words 1:1) but take no space and draw nothing.
+        let result = NSMutableAttributedString(string: text, attributes: attributes)
+        let invisible: [NSAttributedString.Key: Any] = [
+            .font: font.withSize(0.01),
+            .foregroundColor: UIColor.clear,
+            .kern: 0
+        ]
+        for range in hidden { result.addAttributes(invisible, range: range) }
+        return result
     }
 
     // MARK: - Coordinator
@@ -201,7 +213,7 @@ final class TextKitParagraphUIView: UIView {
     func configure(text: String, font: UIFont, textColor: UIColor, tracking: CGFloat,
                    lineSpacing: CGFloat, alignment: NSTextAlignment, width: CGFloat,
                    isTokenJoined: Bool) {
-        let key = "\(text.count)|\(text.hashValue)|\(font.fontName)|\(font.pointSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(width)|\(textColor.hash)"
+        let key = "\(text.count)|\(text.hashValue)|\(font.fontName)|\(font.pointSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(width)|\(textColor.hash)|\(SettingsManager.shared.showCitationMarkers)"
         guard key != configuredKey else { return }
         configuredKey = key
 

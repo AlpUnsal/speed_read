@@ -15,6 +15,7 @@ struct AxiloApp: App {
         #if DEBUG
         ParserDumpHarness.runIfRequested()
         RescanHarness.runIfRequested()
+        LegacyImportHarness.runIfRequested()
         #endif
         // Re-map saved positions of books stored with an older tokenizer.
         // Delayed so it never competes with launch; a book opened before
@@ -24,6 +25,10 @@ struct AxiloApp: App {
             needs: { library.needsTokenizationMigration($0) },
             run: { library.migrateTokenization(documentId: $0, completion: $1) }
         )
+        // Then (same pass) re-read books whose original file is reachable
+        // when the current parser gets more out of it; the open book waits
+        // until the reader closes.
+        library.readerClosed = { library.upgradeTextFromOriginalsInBackground() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
             library.migrateAllTokenizationInBackground()
         }
@@ -104,6 +109,35 @@ enum ParserDumpHarness {
 /// (must be a no-op), write Documents/rescan_report.json, exit.
 /// SIMCTL_CHILD_AXILO_VERIFY=1 → after a normal launch (checkpoint merge +
 /// stale-file pruning), dump positions and content files, exit.
+/// Debug-only: simulates books imported by an older parser, to test the
+/// background text upgrade. AXILO_LEGACY_IMPORT=<dir of originals> and
+/// AXILO_LEGACY_TEXT=<dir with "<file>.txt" = the old parser's text>: each
+/// original is added with a bookmark to it but the OLD text, parserVersion 1,
+/// and the position 40% in. Then exits; the next normal launch upgrades them.
+enum LegacyImportHarness {
+    static func runIfRequested() {
+        let env = ProcessInfo.processInfo.environment
+        guard let inDir = env["AXILO_LEGACY_IMPORT"], let textDir = env["AXILO_LEGACY_TEXT"] else { return }
+        let lm = LibraryManager.shared
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: inDir).sorted()) ?? []
+        for name in files {
+            let url = URL(fileURLWithPath: inDir).appendingPathComponent(name)
+            guard let oldText = try? String(contentsOfFile: textDir + "/" + name + ".txt", encoding: .utf8),
+                  let bookmark = try? url.bookmarkData() else { print("LEGACY skip \(name)"); continue }
+            let pages = PageChunker.createPages(from: oldText)
+            var doc = lm.addDocument(name: name, content: oldText, sourceBookmark: bookmark, navigationPoints: pages)
+            let total = TextTokenizer.tokenizeParagraphs(oldText).words.count
+            doc.totalWords = total
+            doc.currentWordIndex = total * 2 / 5
+            doc.parserVersion = 1
+            if let i = lm.documents.firstIndex(where: { $0.id == doc.id }) { lm.documents[i] = doc }
+            print("LEGACY added \(name) \(doc.currentWordIndex)/\(total)")
+        }
+        lm.forceSave()
+        exit(0)
+    }
+}
+
 enum RescanHarness {
     static func runIfRequested() {
         let env = ProcessInfo.processInfo.environment

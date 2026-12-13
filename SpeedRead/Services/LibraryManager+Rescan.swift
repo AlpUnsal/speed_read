@@ -111,6 +111,7 @@ extension LibraryManager {
         // Plans are always built with the current tokenizer (a re-scan first
         // migrates the book — see rescanChapters).
         updated.tokenizerVersion = TextTokenizer.currentVersion
+        if plan.usedOriginalFile { updated.parserVersion = DocumentParser.currentVersion }
 
         // The progress checkpoint still holds the OLD index and wins on next
         // launch if it's newer than lastReadDate — make sure it can't.
@@ -221,7 +222,11 @@ extension LibraryManager {
 
     /// Background pass over every book that needs it, one at a time.
     func migrateAllTokenizationInBackground() {
-        guard let next = documents.first(where: { needsTokenizationMigration($0.id) }) else { return }
+        guard let next = documents.first(where: { needsTokenizationMigration($0.id) }) else {
+            // Positions are current — now books whose text can be improved.
+            upgradeTextFromOriginalsInBackground()
+            return
+        }
         migrateTokenization(documentId: next.id) { [weak self] in
             self?.migrateAllTokenizationInBackground()
         }
@@ -288,5 +293,91 @@ extension LibraryManager {
             positionBefore: ChapterRescanner.snippet(oldWords, at: doc.currentWordIndex),
             positionAfter: ChapterRescanner.snippet(words, at: position)
         )
+    }
+}
+
+// MARK: - Text upgrade from original files
+
+/// Books imported before a parser improvement (DocumentParser.currentVersion)
+/// keep the text the parser of the day produced. When the original file is
+/// still reachable (opened from Files / a linked folder), it's re-parsed in
+/// the background and swapped in through `commitRescan` — same crash-safety,
+/// position matching and "book moved meanwhile → refuse" rules as a re-scan.
+/// Only committed when the new text actually gains something (currently:
+/// superscripts/subscripts); otherwise the book is just stamped. The book
+/// open in the reader is never touched; it's picked up after it closes.
+extension LibraryManager {
+
+    private static var textUpgradeRunning = false
+    private static let upgradableExtensions: Set<String> = ["pdf", "epub", "docx", "rtf"]
+
+    func upgradeTextFromOriginalsInBackground() {
+        guard !Self.textUpgradeRunning else { return }
+        // Indices must be in the current tokenization before mapping.
+        let candidates = documents.filter {
+            ($0.parserVersion ?? 1) < DocumentParser.currentVersion
+                && $0.id != openDocumentId
+                && !Self.textUpgradeSkipped.contains($0.id)
+                && !needsTokenizationMigration($0.id)
+        }
+        guard let doc = candidates.first else { return }
+
+        guard let bookmark = doc.sourceBookmark,
+              Self.upgradableExtensions.contains(Self.bookmarkExtension(bookmark) ?? ""),
+              let text = loadContent(for: doc.id) else {
+            stampParserVersion(doc.id)
+            upgradeTextFromOriginalsInBackground()
+            return
+        }
+        Self.textUpgradeRunning = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let result = ChapterRescanner.plan(for: doc, storedText: text, originalOnly: true)
+            DispatchQueue.main.async {
+                Self.textUpgradeRunning = false
+                guard let self else { return }
+                switch result {
+                case .success(let plan) where plan.newText.map({ Self.gainsRaisedText(old: text, new: $0) }) == true:
+                    if self.openDocumentId == doc.id {
+                        // Opened meanwhile: leave it pending; the pass resumes
+                        // when the reader closes (readerClosed hook).
+                        break
+                    }
+                    let ok = self.commitRescan(plan)
+                    print("Text upgrade \(ok ? "done" : "refused"): \(doc.name) \(plan.expectedTotalWords) → \(plan.totalWords) words; \"\(plan.positionBefore)\" → \"\(plan.positionAfter)\"")
+                    // Refused = read meanwhile; try again next launch.
+                    if !ok { Self.textUpgradeSkipped.insert(doc.id) }
+                default:
+                    // Nothing gained, file gone, or position not found:
+                    // keep the book as it is.
+                    switch result {
+                    case .failure(let failure): print("Text upgrade skipped: \(doc.name) (\(failure))")
+                    case .success: print("Text upgrade skipped: \(doc.name) (nothing gained)")
+                    }
+                    self.stampParserVersion(doc.id)
+                }
+                self.upgradeTextFromOriginalsInBackground()
+            }
+        }
+    }
+
+    private static var textUpgradeSkipped = Set<UUID>()
+
+    private func stampParserVersion(_ id: UUID) {
+        guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        documents[index].parserVersion = DocumentParser.currentVersion
+        saveDocumentsAsync()
+    }
+
+    private static func bookmarkExtension(_ bookmark: Data) -> String? {
+        var isStale = false
+        guard let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                 bookmarkDataIsStale: &isStale) else { return nil }
+        return url.pathExtension.lowercased()
+    }
+
+    /// The re-parse adds superscript/subscript characters the stored text lacks.
+    static func gainsRaisedText(old: String, new: String) -> Bool {
+        if new.contains(RaisedText.mark) && !old.contains(RaisedText.mark) { return true }
+        return RaisedText.characterCount(in: new) > RaisedText.characterCount(in: old)
     }
 }

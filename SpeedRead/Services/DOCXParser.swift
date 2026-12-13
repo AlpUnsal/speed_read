@@ -43,7 +43,8 @@ class DOCXParser {
             // Cleanup
             try? fileManager.removeItem(at: tempDir)
             
-            guard let extractedText = text else { return nil }
+            // Unwrapping citation markers never changes word counts.
+            guard let extractedText = text.map({ RaisedText.applyNoteGate($0, hasNoteEvidence: parser.sawNoteReference) }) else { return nil }
             
             // Convert headings to NavigationPoints
             let words = TextTokenizer.tokenize(extractedText)
@@ -117,6 +118,18 @@ private class DOCXContentParser: NSObject, XMLParserDelegate {
     private var currentParagraphText = ""
     private var currentWordIndex = 0
     private var paragraphStartWordIndex = 0
+
+    // Superscript/subscript runs (w:vertAlign). Consecutive runs with the same
+    // alignment are collected (Word often splits "1,2" across runs) and
+    // rendered by RaisedText when a normal run or the paragraph follows.
+    private var runVertAlign: RaisedText.Kind?
+    private var runText = ""
+    private var pendingRaised = ""
+    private var pendingKind: RaisedText.Kind = .superscript
+    private var skipLeadingSpace = false
+    private var footnoteCount = 0
+    private var endnoteCount = 0
+    private(set) var sawNoteReference = false
     
     init(data: Data) {
         self.data = data
@@ -147,6 +160,70 @@ private class DOCXContentParser: NSObject, XMLParserDelegate {
             inTextElement = true
             currentText = ""
         }
+
+        if elementName == "w:r" {
+            runVertAlign = nil
+            runText = ""
+        }
+        if elementName == "w:vertAlign" {
+            switch attributeDict["w:val"] {
+            case "superscript": runVertAlign = .superscript
+            case "subscript": runVertAlign = .`subscript`
+            default: runVertAlign = nil
+            }
+        }
+        // Word draws the footnote/endnote number itself; the XML has no text.
+        if elementName == "w:footnoteReference" || elementName == "w:endnoteReference" {
+            flushRaised()
+            sawNoteReference = true
+            let label: String
+            if elementName == "w:footnoteReference" {
+                footnoteCount += 1
+                label = String(footnoteCount)
+            } else {
+                endnoteCount += 1
+                label = Self.roman(endnoteCount)
+            }
+            emitRaised(label, kind: .superscript, isNote: true)
+        }
+    }
+
+    private static func roman(_ n: Int) -> String {
+        let table: [(Int, String)] = [(10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")]
+        var n = n, out = ""
+        for (v, s) in table { while n >= v { out += s; n -= v } }
+        return out
+    }
+
+    private func appendText(_ string: String) {
+        var string = Substring(string)
+        if skipLeadingSpace {
+            string = string.drop { $0 == " " || $0 == "\t" }
+            if string.isEmpty { return }
+            skipLeadingSpace = false
+        }
+        extractedText += string
+        currentParagraphText += string
+    }
+
+    private func flushRaised() {
+        guard !pendingRaised.isEmpty else { return }
+        let raw = pendingRaised
+        pendingRaised = ""
+        emitRaised(raw, kind: pendingKind, isNote: false)
+    }
+
+    private func emitRaised(_ raw: String, kind: RaisedText.Kind, isNote: Bool) {
+        let rendered = RaisedText.render(raw, kind: kind, before: currentParagraphText, isNoteLink: isNote)
+        if rendered.glue {
+            while let last = currentParagraphText.last, last == " " || last == "\t" {
+                currentParagraphText.removeLast()
+                if extractedText.last == last { extractedText.removeLast() }
+            }
+        }
+        extractedText += rendered.text
+        currentParagraphText += rendered.text
+        skipLeadingSpace = rendered.glueNext
     }
     
     func parser(_ parser: XMLParser, foundCharacters string: String) {
@@ -156,14 +233,33 @@ private class DOCXContentParser: NSObject, XMLParserDelegate {
     }
     
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        if elementName == "w:t" || elementName.hasSuffix(":t") {
-            extractedText += currentText
-            currentParagraphText += currentText
+        if elementName == "w:t" {
+            runText += currentText
             inTextElement = false
+        } else if elementName.hasSuffix(":t") {
+            // Other text elements (e.g. m:t in equations) aren't in a w:r.
+            flushRaised()
+            appendText(currentText)
+            inTextElement = false
+        }
+
+        if elementName == "w:r" {
+            if let kind = runVertAlign {
+                if !pendingRaised.isEmpty && kind != pendingKind { flushRaised() }
+                pendingKind = kind
+                pendingRaised += runText
+            } else if !runText.isEmpty {
+                flushRaised()
+                appendText(runText)
+            }
+            runText = ""
+            runVertAlign = nil
         }
 
         // End of paragraph
         if elementName == "w:p" || elementName.hasSuffix(":p") {
+            flushRaised()
+            skipLeadingSpace = false
             extractedText += "\n\n"
 
             // Count words once over the whole paragraph — runs concatenate

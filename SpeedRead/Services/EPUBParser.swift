@@ -98,6 +98,7 @@ class EPUBParser {
 
         // 4. Extract text from each spine file in order, tracking word indices
         var fullText = ""
+        var sawNoteLink = false
         var currentWordIndex = 0
         /// TOC-driven starts: (toc index, word index)
         var tocStarts: [(tocIndex: Int, wordIndex: Int)] = []
@@ -134,7 +135,8 @@ class EPUBParser {
                 processedHTML = ns.replacingCharacters(in: NSRange(location: match.range.location, length: 0), with: marker)
             }
 
-            let text = HTMLHelper.extractTextFromHTMLStructured(processedHTML)
+            let (text, fileHasNoteLinks) = HTMLHelper.extractTextFromHTMLStructuredWithNotes(processedHTML)
+            if fileHasNoteLinks { sawNoteLink = true }
             let nsText = text as NSString
             let matches = markerPattern.matches(in: text, range: NSRange(location: 0, length: nsText.length))
 
@@ -181,7 +183,10 @@ class EPUBParser {
             }
         }
 
-        let trimmedText = fullText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Unwrapping citation markers never changes word counts, so the
+        // chapter indices computed above still hold.
+        let trimmedText = RaisedText.applyNoteGate(fullText, hasNoteEvidence: sawNoteLink)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedText.isEmpty else { return nil }
         let totalWords = currentWordIndex
 

@@ -73,6 +73,9 @@ class SettingsManager: ObservableObject {
     @AppStorage("fontSizeMultiplier") var fontSizeMultiplier: Double = 1.0
     @AppStorage("showORPEmphasisLines") var showORPEmphasisLines: Bool = false
     @AppStorage("showDialogueIndicator") var showDialogueIndicator: Bool = false
+    /// Citation/footnote superscripts ("memory²˒³") — hidden by default; the
+    /// text keeps them either way (see RaisedText), so toggling is instant.
+    @AppStorage("showCitationMarkers") var showCitationMarkers: Bool = false
     @AppStorage("smartPacing") var smartPacing: Bool = true
     @AppStorage("smartPacingIntensity") var smartPacingIntensity: SmartPacingIntensity = .normal
     

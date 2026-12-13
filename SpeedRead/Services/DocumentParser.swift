@@ -16,6 +16,13 @@ struct DocumentParser {
     }
     
     /// Parse result containing text and navigation points
+    /// Bump when parsing changes the TEXT of a format in a way worth
+    /// re-reading existing books for. Books imported with an older version
+    /// are re-parsed from their original file in the background
+    /// (LibraryManager.upgradeTextFromOriginals).
+    /// 2: superscripts/subscripts kept as real characters (RaisedText).
+    static let currentVersion = 2
+
     struct ParseResult {
         let text: String
         let navigationPoints: [NavigationPoint]
@@ -249,13 +256,56 @@ struct DocumentParser {
                 options: [.documentType: NSAttributedString.DocumentType.rtf],
                 documentAttributes: nil
             )
-            return normalizeLineEndings(attributedString.string)
+            return RaisedText.applyNoteGate(normalizeLineEndings(renderRTFRaisedText(attributedString)),
+                                            hasNoteEvidence: false)
         } catch {
             logger.error("RTF parsing error: \(error.localizedDescription)")
             return nil
         }
     }
     
+    /// RTF \\super / \\sub / \\up runs as real super/subscript characters.
+    private static func renderRTFRaisedText(_ attributed: NSAttributedString) -> String {
+        let superscriptKey = NSAttributedString.Key("NSSuperScript")
+        let ns = attributed.string as NSString
+        var out = ""
+        var pending = ""
+        var pendingKind: RaisedText.Kind = .superscript
+        var skipLeadingSpace = false
+        func flush() {
+            guard !pending.isEmpty else { return }
+            let rendered = RaisedText.render(pending, kind: pendingKind, before: out)
+            if rendered.glue { while let last = out.last, last == " " || last == "\t" { out.removeLast() } }
+            out += rendered.text
+            skipLeadingSpace = rendered.glueNext
+            pending = ""
+        }
+        attributed.enumerateAttributes(in: NSRange(location: 0, length: ns.length)) { attrs, range, _ in
+            let piece = ns.substring(with: range)
+            var kind: RaisedText.Kind?
+            if let level = (attrs[superscriptKey] as? NSNumber)?.intValue, level != 0 {
+                kind = level > 0 ? .superscript : .`subscript`
+            } else if let offset = (attrs[.baselineOffset] as? NSNumber)?.doubleValue, abs(offset) > 0.5 {
+                kind = offset > 0 ? .superscript : .`subscript`
+            }
+            if let kind, !piece.contains("\n") {
+                if !pending.isEmpty && kind != pendingKind { flush() }
+                pendingKind = kind
+                pending += piece
+            } else {
+                flush()
+                var text = Substring(piece)
+                if skipLeadingSpace {
+                    text = text.drop { $0 == " " || $0 == "\t" }
+                    if !text.isEmpty { skipLeadingSpace = false }
+                }
+                out += text
+            }
+        }
+        flush()
+        return out
+    }
+
     // MARK: - EPUB Parser
     private static func parseEPUB(url: URL) -> String? {
         return EPUBParser.parse(url: url)
