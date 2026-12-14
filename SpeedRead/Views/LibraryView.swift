@@ -146,8 +146,7 @@ struct LibraryView: View {
                     documentForFolderSelection = nil
                 }
             )
-            .presentationDragIndicator(.visible)
-            .presentationBackground(settings.backgroundColor)
+            .appSheetStyle()
         }
         .sheet(item: $presentedFolderItem) { item in
             FolderDetailView(
@@ -155,8 +154,7 @@ struct LibraryView: View {
                 selectedDocument: $selectedDocument,
                 isReading: $isReading
             )
-            .presentationDragIndicator(.visible)
-            .presentationBackground(settings.backgroundColor)
+            .appSheetStyle()
         }
     }
     

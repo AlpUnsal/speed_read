@@ -19,6 +19,9 @@ struct FolderDetailView: View {
     @State private var documentToRename: ReadingDocument?
     @State private var newDocumentName: String = ""
     @State private var documentForFolderSelection: ReadingDocument?
+    /// A book was picked: the reader opens once this sheet has fully gone
+    /// (it can't present while the sheet is still closing).
+    @State private var openWhenClosed = false
     @AppStorage("folderSortOption") private var sortOptionRaw: Int = FolderSortOption.newestFirst.rawValue
 
     private var sortOption: FolderSortOption {
@@ -55,21 +58,11 @@ struct FolderDetailView: View {
                     .ignoresSafeArea()
 
                 if folderDocuments.isEmpty {
-                    ScrollView {
-                        VStack(spacing: 16) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 48, weight: .ultraLight))
-                                .foregroundColor(settings.mutedTextColor)
-                            Text("Folder is empty")
-                                .font(.custom("EBGaramond-Regular", size: 18))
-                                .foregroundColor(settings.secondaryTextColor)
-                            Text("Move documents here from your library.")
-                                .font(.custom("EBGaramond-Regular", size: 14))
-                                .foregroundColor(settings.mutedTextColor)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 100)
-                    }
+                    SheetEmptyState(
+                        symbol: "folder",
+                        title: "Nothing here yet",
+                        message: "Long-press any book and choose Move\u{00A0}to\u{00A0}Folder."
+                    )
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 12) {
@@ -78,12 +71,8 @@ struct FolderDetailView: View {
                                     document: document,
                                     onContinue: {
                                         selectedDocument = document
+                                        openWhenClosed = true
                                         dismiss()
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                            withAnimation(.easeInOut(duration: 0.3)) {
-                                                isReading = true
-                                            }
-                                        }
                                     },
                                     onRestart: {
                                         libraryManager.resetProgress(for: document.id)
@@ -91,12 +80,8 @@ struct FolderDetailView: View {
                                             doc.currentWordIndex = 0
                                             selectedDocument = doc
                                         }
+                                        openWhenClosed = true
                                         dismiss()
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                            withAnimation(.easeInOut(duration: 0.3)) {
-                                                isReading = true
-                                            }
-                                        }
                                     },
                                     onRename: {
                                         newDocumentName = document.name
@@ -124,21 +109,12 @@ struct FolderDetailView: View {
             .navigationTitle(folderName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if #available(iOS 26.0, *) {
-                        Button(role: .close) { dismiss() }
-                    } else {
-                        Button(action: { dismiss() }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left")
-                                Text("Library")
-                            }
-                            .foregroundColor(settings.accentColor)
-                        }
-                    }
+                // Same as every sheet: sort on the left, close on the right.
+                ToolbarItem(placement: .topBarTrailing) {
+                    SheetCloseButton { dismiss() }
                 }
 
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Menu {
                         Button {
                             withAnimation { sortOptionRaw = FolderSortOption.newestFirst.rawValue }
@@ -179,10 +155,12 @@ struct FolderDetailView: View {
                         documentForFolderSelection = nil
                     }
                 )
-                .presentationDragIndicator(.visible)
-                .presentationBackground(settings.backgroundColor)
+                .appSheetStyle()
             }
             
+        }
+        .onDisappear {
+            if openWhenClosed { isReading = true }
         }
         .textFieldAlert(
             "Rename Document",

@@ -36,9 +36,6 @@ struct RSVPView: View {
     @State private var opensContentsOnLoad: Bool
     @State private var chapterListDetent: PresentationDetent = .medium
     @State private var appearedAt = Date()
-    /// Sheets (contents, search, settings) zoom out of, and back into, the
-    /// button that opened them.
-    @Namespace private var chapterListTransition
     /// Measured width of the top bar's trailing icon group.
 
     init(text: String, documentId: UUID?, startIndex: Int, initialWPM: Double, isSampleText: Bool = false, onExit: @escaping () -> Void) {
@@ -293,9 +290,6 @@ struct RSVPView: View {
                                     .frame(width: 44, height: 44)
                                     .contentShape(Circle())
                                     .glassBackground(in: Circle(), legacyMaterial: false)
-                                    .matchedTransitionSource(id: Self.settingsSourceID, in: chapterListTransition) { source in
-                                        source.clipShape(RoundedRectangle(cornerRadius: 22))
-                                    }
                             }
                             .accessibilityLabel("More")
                             .padding(.trailing, chromeEdgeInset)
@@ -1165,7 +1159,6 @@ struct RSVPView: View {
                 )
                     .presentationDragIndicator(.visible)
                     .presentationBackground(settings.backgroundColor)
-                    .navigationTransition(.zoom(sourceID: Self.settingsSourceID, in: chapterListTransition))
             }
             .sheet(isPresented: $showSearch) {
                 wordSearchCover()
@@ -1271,11 +1264,8 @@ struct RSVPView: View {
         }
     }
     
-    private static let chapterListSourceID = "chapterList"
-    private static let searchSourceID = "search"
-    private static let settingsSourceID = "settings"
 
-    /// Opens search; the sheet zooms out of this button and back in.
+    /// Opens search.
     private func searchButton(size: CGFloat) -> some View {
         Button(action: {
             viewModel.pause()
@@ -1290,12 +1280,9 @@ struct RSVPView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ScaleButtonStyle())
-        .matchedTransitionSource(id: Self.searchSourceID, in: chapterListTransition) { source in
-            source.clipShape(RoundedRectangle(cornerRadius: size / 2))
-        }
     }
 
-    /// Opens the contents; the sheet zooms out of this button and back in.
+    /// Opens the contents.
     private func sectionsButton(size: CGFloat) -> some View {
         Button(action: {
             viewModel.pause()
@@ -1311,15 +1298,11 @@ struct RSVPView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ScaleButtonStyle())
-        .matchedTransitionSource(id: Self.chapterListSourceID, in: chapterListTransition) { source in
-            source.clipShape(RoundedRectangle(cornerRadius: size / 2))
-        }
     }
 
     private func chapterListSheet() -> some View {
         ChapterListView(viewModel: viewModel, isPresented: $showChapterList, bookTitle: bookTitle)
             .presentationDetents([.medium, .large], selection: $chapterListDetent)
-            .navigationTransition(.zoom(sourceID: Self.chapterListSourceID, in: chapterListTransition))
             .presentationDragIndicator(.visible)
             .presentationBackground(settings.backgroundColor)
     }
@@ -1330,7 +1313,7 @@ struct RSVPView: View {
     }
 
     /// First open of a new book: once the reader is on screen, bring up the
-    /// contents full height (zooming out of the Sections button) so the
+    /// contents full height so the
     /// reader chooses where to start. Dismissing it keeps word 0. Books
     /// with only word-count pages have nothing to choose from.
     private func openContentsIfNewBook() {
@@ -1555,7 +1538,6 @@ struct RSVPView: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .presentationBackground(settings.backgroundColor)
-        .navigationTransition(.zoom(sourceID: Self.searchSourceID, in: chapterListTransition))
     }
     
     @ViewBuilder

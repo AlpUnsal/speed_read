@@ -6,7 +6,6 @@ struct ContentView: View {
     @ObservedObject var deviceScanner = DeviceBookScanner.shared
     @State private var showDocumentPicker = false
     @State private var showSettings = false
-    @Namespace private var settingsTransition
     @State private var showLibrary = false
     @State private var currentDocument: ReadingDocument? = nil
     @State private var isReading = false
@@ -32,111 +31,125 @@ struct ContentView: View {
         libraryManager.documents.first
     }
     
+    /// The open book: shown while reading, and gone (closing the reader)
+    /// when set to nil.
+    private var readingDocument: Binding<ReadingDocument?> {
+        Binding(
+            get: { isReading ? currentDocument : nil },
+            set: { if $0 == nil { isReading = false } }
+        )
+    }
+
+    private func readerScreen(for presented: ReadingDocument) -> some View {
+        // The latest copy (re-mapped positions replace it while open).
+        let doc = currentDocument?.id == presented.id ? currentDocument! : presented
+        return ZStack {
+            Color.clear
+                .onAppear { libraryManager.openDocumentId = doc.id }
+                .onDisappear { if libraryManager.openDocumentId == doc.id { libraryManager.openDocumentId = nil } }
+            if libraryManager.readerNeedsPreparation(doc.id) {
+                // Saved positions from an older tokenizer: re-map them
+                // first (well under a second), then open from the
+                // re-mapped document.
+                Color.clear.onAppear {
+                    libraryManager.prepareForReading(doc.id) {
+                        if currentDocument?.id == doc.id {
+                            currentDocument = libraryManager.documents.first { $0.id == doc.id } ?? doc
+                        }
+                    }
+                }
+            } else if let text = libraryManager.loadContent(for: doc.id) {
+                RSVPView(
+                    text: text,
+                    documentId: doc.id,
+                    startIndex: doc.currentWordIndex,
+                    initialWPM: doc.wordsPerMinute,
+                    isSampleText: doc.name == "Tutorial",
+                    onExit: { isReading = false }
+                )
+            } else {
+                // Content file unreadable — back out instead of
+                // presenting a silently blank reader.
+                Color.clear.onAppear {
+                    isReading = false
+                    showContentLoadError = true
+                }
+            }
+        }
+    }
+
     var body: some View {
         ZStack {
             settings.backgroundColor
                 .ignoresSafeArea()
             
-            if isReading, let doc = currentDocument {
-                Color.clear
-                    .onAppear { libraryManager.openDocumentId = doc.id }
-                    .onDisappear { if libraryManager.openDocumentId == doc.id { libraryManager.openDocumentId = nil } }
-                if libraryManager.readerNeedsPreparation(doc.id) {
-                    // Saved positions from an older tokenizer: re-map them
-                    // first (well under a second), then open from the
-                    // re-mapped document.
-                    Color.clear.onAppear {
-                        libraryManager.prepareForReading(doc.id) {
-                            if currentDocument?.id == doc.id {
-                                currentDocument = libraryManager.documents.first { $0.id == doc.id } ?? doc
-                            }
-                        }
-                    }
-                } else if let text = libraryManager.loadContent(for: doc.id) {
-                    RSVPView(
-                        text: text,
-                        documentId: doc.id,
-                        startIndex: doc.currentWordIndex,
-                        initialWPM: doc.wordsPerMinute,
-                        isSampleText: doc.name == "Tutorial",
-                        onExit: {
-                            withAnimation(.easeInOut(duration: 0.3)) {
-                                isReading = false
-                                currentDocument = nil
-                            }
-                        }
+            ZStack(alignment: .bottom) {
+                TabView(selection: $selectedTab) {
+                    LibraryView(
+                        selectedDocument: $currentDocument,
+                        isPresented: .constant(true),
+                        isReading: $isReading
                     )
-                    .transition(.opacity.combined(with: .scale(scale: 1.02)))
-                } else {
-                    // Content file unreadable — back out instead of
-                    // presenting a silently blank reader.
-                    Color.clear.onAppear {
-                        isReading = false
-                        currentDocument = nil
-                        showContentLoadError = true
-                    }
-                }
-            } else {
-                ZStack(alignment: .bottom) {
-                    TabView(selection: $selectedTab) {
-                        LibraryView(
-                            selectedDocument: $currentDocument,
-                            isPresented: .constant(true),
-                            isReading: $isReading
-                        )
-                        .tag(0)
-                        
-                        HomeView(
-                            showSettings: $showSettings,
-                            showContent: $showContent,
-                            currentDocument: $currentDocument,
-                            isReading: $isReading,
-                            settingsTransition: settingsTransition
-                        )
-                        .tag(1)
-                        
-                        ExploreView()
-                            .tag(2)
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .ignoresSafeArea(edges: .bottom)
-                    .onChange(of: selectedTab) { _, newTab in
-                        #if !APPEXTENSION
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        #endif
-                        // Insurance: never leave the pager locked after
-                        // navigating away from Explore (tag 2) via the tab
-                        // bar mid-scroll — its idle event may not arrive.
-                        if newTab != 2 {
-                            explorePagerLocked = false
-                        }
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("SwitchToHomeTab"))) { _ in
-                        withAnimation(.easeInOut(duration: 0.3)) {
-                            selectedTab = 1
-                        }
-                    }
-                    // Explore locks the pager while its browse list is in
-                    // motion so a catch-touch's horizontal drag can't slide
-                    // the page (the carousels can't receive that touch).
-                    .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ExplorePagerLock"))) { note in
-                        explorePagerLocked = (note.userInfo?["locked"] as? Bool) ?? false
-                    }
-                    // Disable the UIKit scroll view backing the paged TabView during drag
-                    .background(
-                        TabViewScrollDisabler(disabled: libraryManager.isDraggingDocument || explorePagerLocked)
-                    )
-                    .background(PagerProgressObserver(pager: pagerProgress))
+                    .tag(0)
                     
-                    // Custom Floating Liquid Glass Tab Bar
-                    CustomTabBar(selectedTab: $selectedTab, showDocumentPicker: $showDocumentPicker, pager: pagerProgress) {
-                        #if !APPEXTENSION
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        #endif
+                    HomeView(
+                        showSettings: $showSettings,
+                        showContent: $showContent,
+                        currentDocument: $currentDocument,
+                        isReading: $isReading
+                    )
+                    .tag(1)
+                    
+                    ExploreView()
+                        .tag(2)
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .ignoresSafeArea(edges: .bottom)
+                .onChange(of: selectedTab) { _, newTab in
+                    #if !APPEXTENSION
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    #endif
+                    // Insurance: never leave the pager locked after
+                    // navigating away from Explore (tag 2) via the tab
+                    // bar mid-scroll — its idle event may not arrive.
+                    if newTab != 2 {
+                        explorePagerLocked = false
+                    }
+                    // The paged TabView sometimes drops a selection change
+                    // (seen right after launch and as a system sheet
+                    // closes), leaving the tab bar on one tab and the page
+                    // on another. Once the move should be over, line the
+                    // page up with the tab if it isn't already.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard selectedTab == newTab, pagerProgress.progress == nil else { return }
+                        pagerProgress.settle(on: newTab)
                     }
                 }
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("SwitchToHomeTab"))) { _ in
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        selectedTab = 1
+                    }
+                }
+                // Explore locks the pager while its browse list is in
+                // motion so a catch-touch's horizontal drag can't slide
+                // the page (the carousels can't receive that touch).
+                .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ExplorePagerLock"))) { note in
+                    explorePagerLocked = (note.userInfo?["locked"] as? Bool) ?? false
+                }
+                // Disable the UIKit scroll view backing the paged TabView during drag
+                .background(
+                    TabViewScrollDisabler(disabled: libraryManager.isDraggingDocument || explorePagerLocked)
+                )
+                .background(PagerProgressObserver(pager: pagerProgress))
+                
+                // Custom Floating Liquid Glass Tab Bar
+                CustomTabBar(selectedTab: $selectedTab, showDocumentPicker: $showDocumentPicker, pager: pagerProgress) {
+                    #if !APPEXTENSION
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    #endif
+                }
             }
+            .ignoresSafeArea(.keyboard, edges: .bottom)
             if isProcessingDocument {
                 VStack(spacing: 14) {
                     ProgressView()
@@ -179,13 +192,16 @@ struct ContentView: View {
         } message: { doc in
             Text(doc.name)
         }
-        .animation(.easeInOut(duration: 0.3), value: isReading)
         .animation(.easeInOut(duration: 0.2), value: isProcessingDocument)
+        // The reader: iOS's own full-screen presentation, sliding up to
+        // open and back down to close. The tabs stay alive underneath.
+        .fullScreenCover(item: readingDocument, onDismiss: { currentDocument = nil }) { doc in
+            readerScreen(for: doc)
+                .presentationBackground(settings.backgroundColor)
+        }
         .sheet(isPresented: $showSettings) {
             SettingsView()
-                .presentationDragIndicator(.visible)
-                .presentationBackground(settings.backgroundColor)
-                .navigationTransition(.zoom(sourceID: SettingsTransitionSource.id, in: settingsTransition))
+                .appSheetStyle()
         }
         .sheet(item: $documentToAssignFolder) { doc in
             FolderSelectionView(
@@ -198,8 +214,7 @@ struct ContentView: View {
                     documentToAssignFolder = nil
                 }
             )
-            .presentationDragIndicator(.visible)
-            .presentationBackground(settings.backgroundColor)
+            .appSheetStyle()
         }
         .sheet(isPresented: $showDocumentPicker) {
             DocumentPicker { pickedDoc in

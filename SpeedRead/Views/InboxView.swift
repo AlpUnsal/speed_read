@@ -8,6 +8,9 @@ struct InboxView: View {
     @Binding var isReading: Bool
 
     @State private var documentForFolderSelection: ReadingDocument?
+    /// A book was picked: the reader opens once this sheet has fully gone
+    /// (it can't present while the sheet is still closing).
+    @State private var openWhenClosed = false
     @AppStorage("inboxSortOption") private var sortOptionRaw: Int = FolderSortOption.newestFirst.rawValue
 
     private var sortOption: FolderSortOption {
@@ -117,32 +120,22 @@ struct InboxView: View {
                         documentForFolderSelection = nil
                     }
                 )
+                .appSheetStyle()
             }
+        }
+        .onDisappear {
+            if openWhenClosed { isReading = true }
         }
     }
 
     // MARK: - Empty State
 
     private var emptyState: some View {
-        VStack(spacing: 20) {
-            ZStack {
-                Circle()
-                    .fill(settings.accentColor.opacity(0.08))
-                    .frame(width: 80, height: 80)
-                Image(systemName: "tray")
-                    .font(.system(size: 32, weight: .ultraLight))
-                    .foregroundColor(settings.accentColor.opacity(0.6))
-            }
-
-            VStack(spacing: 6) {
-                Text("No new items")
-                    .font(.custom("EBGaramond-Regular", size: 20))
-                    .foregroundColor(settings.textColor)
-                Text("Articles you share will appear here.")
-                    .font(.custom("EBGaramond-Regular", size: 15))
-                    .foregroundColor(settings.mutedTextColor)
-            }
-        }
+        SheetEmptyState(
+            symbol: "tray",
+            title: "Nothing new",
+            message: "Share an article or file to Axilo from Safari or any app, and it lands here."
+        )
     }
 
     // MARK: - Inbox Item Row
@@ -237,12 +230,8 @@ struct InboxView: View {
 
         if let movedDoc = libraryManager.documents.first(where: { $0.id == document.id }) {
             currentDocument = movedDoc
+            openWhenClosed = true
             isPresented = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                withAnimation(.easeInOut(duration: 0.3)) {
-                    isReading = true
-                }
-            }
         }
     }
 
@@ -357,7 +346,7 @@ struct FolderSelectionView: View {
             .navigationTitle("Move to Folder")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItem(placement: .topBarTrailing) {
                     SheetCloseButton(title: "Cancel") {
                         onCancel()
                         dismiss()

@@ -38,7 +38,23 @@ struct SheetCloseButton: View {
     }
 }
 
+/// Every sheet looks and dismisses the same way: a grab bar to swipe it
+/// down, the theme's background, and the close button top right.
+private struct AppSheetStyle: ViewModifier {
+    @ObservedObject private var settings = SettingsManager.shared
+
+    func body(content: Content) -> some View {
+        content
+            .presentationDragIndicator(.visible)
+            .presentationBackground(settings.backgroundColor)
+    }
+}
+
 extension View {
+    func appSheetStyle() -> some View {
+        modifier(AppSheetStyle())
+    }
+
     /// Forces a themed nav bar background on pre-26 systems only. On iOS 26
     /// the bar must stay clear so the scroll-edge glass effect works.
     @ViewBuilder

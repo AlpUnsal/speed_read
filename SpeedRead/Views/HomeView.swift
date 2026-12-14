@@ -7,8 +7,6 @@ struct HomeView: View {
     @Binding var showContent: Bool
     @Binding var currentDocument: ReadingDocument?
     @Binding var isReading: Bool
-    /// Settings zooms out of the gear button and back into it.
-    var settingsTransition: Namespace.ID? = nil
     @AppStorage("hasAddedSample") private var hasAddedSample = false
     @State private var showInbox = false
     @State private var documentForFolderSelection: ReadingDocument?
@@ -52,7 +50,6 @@ struct HomeView: View {
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Settings")
-                        .modifier(SettingsTransitionSource(namespace: settingsTransition))
                     }
                     .padding(.horizontal, 2)
                     .glassBackground(in: Capsule(), interactive: true, legacyMaterial: false)
@@ -117,8 +114,7 @@ struct HomeView: View {
                     documentForFolderSelection = nil
                 }
             )
-            .presentationDragIndicator(.visible)
-            .presentationBackground(settings.backgroundColor)
+            .appSheetStyle()
         }
         .sheet(isPresented: $showInbox) {
             InboxView(
@@ -126,6 +122,7 @@ struct HomeView: View {
                 currentDocument: $currentDocument,
                 isReading: $isReading
             )
+            .appSheetStyle()
         }
         .textFieldAlert(
             "Rename Document",
@@ -449,22 +446,6 @@ struct HomeView: View {
         } else {
             let days = Int(interval / 86400)
             return "\(days)d ago"
-        }
-    }
-}
-
-/// Marks the gear as where the Settings sheet zooms from, when a namespace is given.
-struct SettingsTransitionSource: ViewModifier {
-    static let id = "settings"
-    let namespace: Namespace.ID?
-
-    func body(content: Content) -> some View {
-        if let namespace {
-            content.matchedTransitionSource(id: Self.id, in: namespace) { source in
-                source.clipShape(RoundedRectangle(cornerRadius: 20))
-            }
-        } else {
-            content
         }
     }
 }
