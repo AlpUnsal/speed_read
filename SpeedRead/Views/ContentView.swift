@@ -51,7 +51,7 @@ struct ContentView: View {
                 // Saved positions from an older tokenizer: re-map them
                 // first (well under a second), then open from the
                 // re-mapped document.
-                Color.clear.onAppear {
+                settings.backgroundColor.ignoresSafeArea().onAppear {
                     libraryManager.prepareForReading(doc.id) {
                         if currentDocument?.id == doc.id {
                             currentDocument = libraryManager.documents.first { $0.id == doc.id } ?? doc
@@ -194,10 +194,12 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: isProcessingDocument)
         // The reader: iOS's own full-screen presentation, sliding up to
-        // open and back down to close. The tabs stay alive underneath.
+        // open and back down to close. The tabs stay alive underneath, and
+        // show through when the reader is swiped out sideways (the reader
+        // paints its own background, so the cover itself is clear).
         .fullScreenCover(item: readingDocument, onDismiss: { currentDocument = nil }) { doc in
             readerScreen(for: doc)
-                .presentationBackground(settings.backgroundColor)
+                .presentationBackground(.clear)
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()

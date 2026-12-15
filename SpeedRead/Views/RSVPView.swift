@@ -78,6 +78,16 @@ struct RSVPView: View {
     // the left-edge exit swipe must not fire mid-scroll-session
     @State private var peekZoneDragActive = false
     @State private var peekOpenAtDragStart = false
+    // A peek-zone drag that starts at the left edge waits to see which way
+    // it goes: sideways is the exit swipe, up or down opens peek.
+    @State private var edgeDragIntent: EdgeDragIntent = .none
+
+    // Swipe-to-exit: the reader follows the finger sideways and either
+    // leaves to the right or springs back.
+    @State private var exitDragOffset: CGFloat = 0
+    /// Drag translation when the exit swipe took hold; nil when not swiping.
+    @State private var exitDragOrigin: CGFloat? = nil
+    @State private var resumeAfterExitDrag = false
     @State private var wasPlayingBeforePeek = false
 
     // Double-tap tracking (manual, to avoid SwiftUI's single-tap delay)
@@ -573,16 +583,25 @@ struct RSVPView: View {
                                         if !peekZoneDragActive {
                                             peekZoneDragActive = true
                                             peekOpenAtDragStart = showContextPeek
+                                            // Never mid-peek-session, where a scroll drag
+                                            // drifting right must not exit the reader
+                                            edgeDragIntent = !showContextPeek && value.startLocation.x < 40
+                                                ? .undecided : .none
                                         }
 
-                                        // Left-edge swipe-to-exit: horizontal right swipe from left
-                                        // edge — but never mid-peek-session, where a scroll drag
-                                        // drifting right must not exit the reader
-                                        if !peekOpenAtDragStart &&
-                                            value.startLocation.x < 40 &&
-                                            value.translation.width > 50 &&
-                                            abs(value.translation.height) < 40 {
-                                            saveProgressAndExit()
+                                        // Left-edge swipe-to-exit: decide once the drag has a direction.
+                                        if edgeDragIntent == .undecided {
+                                            let dx = value.translation.width, dy = value.translation.height
+                                            if dx > 12 && dx > abs(dy) * 1.5 {
+                                                edgeDragIntent = .exit
+                                            } else if abs(dy) > 12 || dx < -12 {
+                                                edgeDragIntent = .none
+                                            } else {
+                                                return
+                                            }
+                                        }
+                                        if edgeDragIntent == .exit {
+                                            trackExitDrag(value)
                                             return
                                         }
 
@@ -616,8 +635,14 @@ struct RSVPView: View {
                                         peekIndex = max(0, min(newPeekIndex, viewModel.totalWords - 1))
                                         peekDragOffset = value.translation.height.truncatingRemainder(dividingBy: sensitivity)
                                     }
-                                    .onEnded { _ in
+                                    .onEnded { value in
                                         peekZoneDragActive = false
+                                        if edgeDragIntent == .exit {
+                                            edgeDragIntent = .none
+                                            endExitDrag(value, screenWidth: geo.size.width)
+                                            return
+                                        }
+                                        edgeDragIntent = .none
                                         // Update base index to current peek position for continuous scrolling
                                         peekBaseIndex = peekIndex
                                         peekDragOffset = 0
@@ -968,18 +993,28 @@ struct RSVPView: View {
             }
             }
             .simultaneousGesture(
-                DragGesture(minimumDistance: 50, coordinateSpace: .global)
+                DragGesture(minimumDistance: 20, coordinateSpace: .global)
                     .onChanged { value in
+                        // Once the exit swipe has hold, it follows the finger
+                        // both ways until release.
+                        if exitDragOrigin != nil {
+                            trackExitDrag(value)
+                            return
+                        }
                         guard !showFigureViewer,
                               !showFigureExpanded,
                               !isScrubbing,
                               !showContextPeek,
+                              edgeDragIntent == .none,
                               value.startLocation.y < mainGeo.size.height - 80,
-                              value.translation.width > 100,
+                              value.translation.width > 24,
                               value.translation.width > abs(value.translation.height) * 2.0 else {
                             return
                         }
-                        saveProgressAndExit()
+                        trackExitDrag(value)
+                    }
+                    .onEnded { value in
+                        endExitDrag(value, screenWidth: mainGeo.size.width)
                     }
             )
             .sheet(item: $wordToDefine, onDismiss: {
@@ -1198,6 +1233,18 @@ struct RSVPView: View {
                 wordSearchCover()
             }
         }
+        // Swiping out: the whole reader slides with the finger, a soft
+        // shadow on its left edge over the library underneath.
+        .background(alignment: .leading) {
+            if exitDragOffset > 0 {
+                LinearGradient(colors: [.clear, .black.opacity(0.18)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 16)
+                    .offset(x: -16)
+                    .ignoresSafeArea()
+            }
+        }
+        .offset(x: exitDragOffset)
     }
     
     // MARK: - Chrome styling
@@ -1370,6 +1417,51 @@ struct RSVPView: View {
     private func saveProgressAndExit() {
         saveProgress()
         onExit()
+    }
+
+    // MARK: - Swipe to Exit
+
+    enum EdgeDragIntent { case none, undecided, exit }
+
+    /// Moves the reader with the finger. The first call takes hold of the
+    /// swipe and pauses reading; later calls follow left and right.
+    private func trackExitDrag(_ value: DragGesture.Value) {
+        if exitDragOrigin == nil {
+            exitDragOrigin = value.translation.width
+            if viewModel.isPlaying {
+                resumeAfterExitDrag = true
+                viewModel.pause()
+            }
+        }
+        exitDragOffset = max(0, value.translation.width - (exitDragOrigin ?? 0))
+    }
+
+    /// On release: past halfway, or flung right, the reader slides out and
+    /// closes; otherwise it springs back and reading carries on.
+    private func endExitDrag(_ value: DragGesture.Value, screenWidth: CGFloat) {
+        guard let origin = exitDragOrigin else { return }
+        exitDragOrigin = nil
+        let projected = value.predictedEndTranslation.width - origin
+        let flung = value.velocity.width > 400 && projected > screenWidth * 0.35
+        if exitDragOffset > screenWidth * 0.5 || flung {
+            resumeAfterExitDrag = false
+            withAnimation(.easeOut(duration: 0.22)) {
+                exitDragOffset = screenWidth
+            } completion: {
+                // Already off screen: close without the cover's slide-down.
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { saveProgressAndExit() }
+            }
+        } else {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                exitDragOffset = 0
+            }
+            if resumeAfterExitDrag {
+                resumeAfterExitDrag = false
+                viewModel.play()
+            }
+        }
     }
     
     private func hideContextPeek() {
