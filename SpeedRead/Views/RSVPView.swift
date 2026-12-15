@@ -161,6 +161,16 @@ struct RSVPView: View {
                         theme: settings.theme
                     )
                     .contentShape(Rectangle())
+                    // Fades out for the title card; the next chapter's first
+                    // word fades back in once the card has nearly gone. Scoped
+                    // to opacity alone, so the word itself never crossfades
+                    // from the old chapter's last word.
+                    .animation(viewModel.chapterBreak == nil
+                               ? .easeOut(duration: ChapterBreak.wordRevealDuration)
+                                    .delay(ChapterBreak.wordRevealDelay)
+                               : .easeOut(duration: 0.2)) {
+                        $0.opacity(viewModel.chapterBreak == nil ? 1 : 0)
+                    }
                     .offset(y: (showFigureViewer && !showFigureExpanded) ? mainGeo.size.height * 0.15 : 0)
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: showFigureViewer)
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: showFigureExpanded)
@@ -177,6 +187,30 @@ struct RSVPView: View {
                     .onTapGesture {
                         handlePlayPause()
                     }
+
+                    // Between chapters: the next chapter's title, in the
+                    // middle band between the top bar and the controls.
+                    // The container carries the fade-out: a removal animation
+                    // attached to the transition alone doesn't run here.
+                    ZStack {
+                        if let chapterBreak = viewModel.chapterBreak {
+                            ChapterBreakCard(chapterBreak: chapterBreak,
+                                             nameSize: (isLandscape ? 30 : 34) * min(1.3, max(0.85, settings.fontSizeMultiplier)))
+                                .frame(width: min(mainGeo.size.width - 72, 560),
+                                       height: mainGeo.size.height * (isLandscape ? 0.56 : 0.5))
+                                .position(x: mainGeo.size.width / 2, y: mainGeo.size.height / 2)
+                                .contentShape(Rectangle())
+                                .onTapGesture { handlePlayPause() }
+                                .id(chapterBreak.startIndex)
+                                // In only once the last word has gone; out before
+                                // the first word fades in, so they never overlap.
+                                .transition(.asymmetric(
+                                    insertion: .opacity.animation(.easeInOut(duration: 0.4).delay(0.2)),
+                                    removal: .opacity))
+                        }
+                    }
+                    .animation(.easeIn(duration: ChapterBreak.cardFadeOut),
+                               value: viewModel.chapterBreak?.startIndex)
 
                     // Dialogue indicator bar (right side)
                     if settings.showDialogueIndicator {
@@ -1460,6 +1494,12 @@ struct RSVPView: View {
         tutorial.reportCenterTap()
         // While a checkpoint waits for its gesture, tapping must not push past the gate
         if tutorial.blocksPlayback {
+            return
+        }
+
+        // Tapping the chapter title card starts the chapter right away.
+        if viewModel.chapterBreak != nil, viewModel.isPlaying {
+            viewModel.skipChapterBreak()
             return
         }
 

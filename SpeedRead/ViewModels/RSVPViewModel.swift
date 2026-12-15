@@ -5,7 +5,14 @@ import UIKit
 class RSVPViewModel: ObservableObject {
     // MARK: - Published Properties
     @Published var currentWord: String = ""
-    @Published var currentIndex: Int = 0
+    @Published var currentIndex: Int = 0 {
+        didSet {
+            // Moving anywhere else (scrub, skip, contents) drops the card.
+            if let shown = chapterBreak, currentIndex != shown.startIndex {
+                chapterBreak = nil
+            }
+        }
+    }
     @Published var isPlaying: Bool = false
     @Published var wordsPerMinute: Double = 300
     @Published var progress: Double = 0
@@ -43,7 +50,27 @@ class RSVPViewModel: ObservableObject {
     private let historyCap = 10
     
     // MARK: - Navigation Properties
-    @Published var navigationPoints: [NavigationPoint] = []
+    @Published var navigationPoints: [NavigationPoint] = [] {
+        didSet { rebuildChapterBreaks() }
+    }
+
+    // MARK: - Chapter Breaks
+    /// The title card on screen between two chapters, nil the rest of the
+    /// time. While it shows, `currentIndex` sits on the new chapter's first
+    /// word and `currentWord` still holds the old chapter's last word.
+    @Published private(set) var chapterBreak: ChapterBreak?
+    private var chapterBreaks: [Int: ChapterBreak] = [:]
+    /// How much longer than usual the last word of a chapter stays up.
+    private let chapterEndHoldMs: Double = 450
+    /// Extra time for a chapter's first word: covers its fade-in after the
+    /// card, then a beat at full strength so it registers.
+    private let chapterStartHoldMs: Double =
+        (ChapterBreak.wordRevealDelay + ChapterBreak.wordRevealDuration) * 1000 + 120
+    private var holdNextWord = false
+
+    private func rebuildChapterBreaks() {
+        chapterBreaks = ChapterBreak.plan(points: navigationPoints, paragraphs: paragraphs)
+    }
     @Published var currentNavigationPoint: NavigationPoint?
     
     // MARK: - Word Layout Data
@@ -71,7 +98,9 @@ class RSVPViewModel: ObservableObject {
     // Paragraph boundaries over `words` — single source of truth for reading
     // mode. Produced by the same tokenization pass as `words`, so paragraph
     // word indices can never drift from RSVP's indices.
-    @Published var paragraphs: [ParagraphTokenization] = []
+    @Published var paragraphs: [ParagraphTokenization] = [] {
+        didSet { rebuildChapterBreaks() }
+    }
     
     private var timer: Timer?
     private var lastReadingSaveTime: Date = .distantPast
@@ -310,7 +339,35 @@ class RSVPViewModel: ObservableObject {
     func play() {
         guard !words.isEmpty else { return }
         isPlaying = true
+        // Resuming from a paused title card goes straight into the chapter.
+        if chapterBreak != nil {
+            finishChapterBreak()
+            return
+        }
         scheduleNextWord()
+    }
+
+    /// Tapping the title card: start the chapter now instead of waiting.
+    func skipChapterBreak() {
+        guard chapterBreak != nil else { return }
+        timer?.invalidate()
+        timer = nil
+        finishChapterBreak()
+    }
+
+    /// Takes the card down and, if playing, starts on the chapter's first
+    /// word after its heading.
+    private func finishChapterBreak() {
+        guard let shown = chapterBreak else { return }
+        chapterBreak = nil
+        if currentIndex == shown.startIndex, shown.resumeIndex < words.count {
+            currentIndex = shown.resumeIndex
+            lastSequentialIndex = currentIndex - 1
+            updateProgress()
+            updateWindow(around: currentIndex)
+        }
+        holdNextWord = true
+        if isPlaying { scheduleNextWord() }
     }
     
     func pause() {
@@ -566,7 +623,13 @@ class RSVPViewModel: ObservableObject {
         let pauseMs = TextTokenizer.pauseDelay(for: word, wpm: wordsPerMinute)
         let dialogueMs = TextTokenizer.dialogueTransitionDelay(currentWord: word, nextWord: nextWord, wpm: wordsPerMinute)
         let pacingMs = smartPacingDelayMs(for: word)
-        let delay = (pauseMs + dialogueMs + pacingMs) / 1000.0
+        // The last word of a chapter lingers so the ending can land.
+        var holdMs = chapterBreaks[currentIndex + 1] != nil ? chapterEndHoldMs : 0
+        if holdNextWord {
+            holdMs += chapterStartHoldMs
+            holdNextWord = false
+        }
+        let delay = (pauseMs + dialogueMs + pacingMs + holdMs) / 1000.0
         
         timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             guard let self = self else { return }
@@ -585,6 +648,17 @@ class RSVPViewModel: ObservableObject {
             // displayed. Unlike figures, gates are one-shot and never re-arm.
             if let gate = self.shouldAdvance, !gate(self.currentIndex) {
                 self.pause()
+                return
+            }
+
+            // A new chapter: show its title card, then carry on by itself.
+            if let upcoming = self.chapterBreaks[self.currentIndex] {
+                self.chapterBreak = upcoming
+                self.onProgressUpdate?(self.currentIndex, self.wordsPerMinute)
+                self.timer = Timer.scheduledTimer(withTimeInterval: upcoming.displaySeconds,
+                                                  repeats: false) { [weak self] _ in
+                    self?.finishChapterBreak()
+                }
                 return
             }
 
