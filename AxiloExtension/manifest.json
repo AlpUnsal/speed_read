@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Axilo - Speed Reading & RSVP",
-  "version": "1.0.0",
+  "version": "2.1",
   "description": "Read articles faster with RSVP and scrolling modes.",
   "permissions": [
     "activeTab",
