@@ -38,7 +38,7 @@ struct SettingsView: View {
                 readingSection
                 librarySection
 
-                Text("Axilo v2.0")
+                Text("Axilo v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                     .font(.custom("EBGaramond-Regular", size: 14))
                     .foregroundColor(settings.mutedTextColor)
                     .frame(maxWidth: .infinity)
