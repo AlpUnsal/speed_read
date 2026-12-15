@@ -99,7 +99,40 @@ class RSVPViewModel: ObservableObject {
     // mode. Produced by the same tokenization pass as `words`, so paragraph
     // word indices can never drift from RSVP's indices.
     @Published var paragraphs: [ParagraphTokenization] = [] {
-        didSet { rebuildChapterBreaks() }
+        didSet {
+            rebuildChapterBreaks()
+            rebuildParagraphEnds()
+        }
+    }
+
+    // MARK: - Paragraph Ends
+    /// Last word index of each paragraph → that paragraph's word count.
+    private var paragraphEnds: [Int: Int] = [:]
+    /// Paragraphs this short (quick back-and-forth) get half the beat.
+    private let shortParagraphWords = 10
+
+    private func rebuildParagraphEnds() {
+        var ends: [Int: Int] = [:]
+        ends.reserveCapacity(paragraphs.count)
+        for paragraph in paragraphs where !paragraph.isEmpty && paragraph.wordCount > 0 {
+            ends[paragraph.wordStartIndex + paragraph.wordCount - 1] = paragraph.wordCount
+        }
+        paragraphEnds = ends
+    }
+
+    /// A light extra beat on a paragraph's last word, on top of its
+    /// punctuation pause, so a new paragraph reads as one without breaking
+    /// the flow. Only after a finished sentence (a page break mid-sentence
+    /// gets nothing), and not where a speaker change already pauses or a
+    /// chapter break takes over.
+    private func paragraphEndBeatMs(for word: String, dialogueMs: Double) -> Double {
+        guard let count = paragraphEnds[currentIndex],
+              chapterBreaks[currentIndex + 1] == nil,
+              dialogueMs == 0,
+              TextTokenizer.endsSentence(word) else { return 0 }
+        // About one extra word's time: felt, but well short of a stop.
+        let beat = max(120, 60000.0 / wordsPerMinute)
+        return count < shortParagraphWords ? beat * 0.5 : beat
     }
     
     private var timer: Timer?
@@ -625,6 +658,7 @@ class RSVPViewModel: ObservableObject {
         let pacingMs = smartPacingDelayMs(for: word)
         // The last word of a chapter lingers so the ending can land.
         var holdMs = chapterBreaks[currentIndex + 1] != nil ? chapterEndHoldMs : 0
+        holdMs += paragraphEndBeatMs(for: word, dialogueMs: dialogueMs)
         if holdNextWord {
             holdMs += chapterStartHoldMs
             holdNextWord = false
