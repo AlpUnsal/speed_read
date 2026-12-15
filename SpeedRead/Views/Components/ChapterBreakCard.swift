@@ -34,19 +34,19 @@ struct ChapterBreakCard: View {
         return VStack(spacing: nameSize * 0.32) {
             if let context = chapterBreak.context {
                 Text(context)
-                    .font(.custom(settings.fontName, size: small + 1))
+                    .font(ReaderFonts.font(name: settings.fontName, size: small + 1))
                     .italic()
                     .foregroundColor(settings.secondaryTextColor)
                     .padding(.bottom, nameSize * 0.2)
             }
             if let label = chapterBreak.label {
                 Text(label.uppercased())
-                    .font(.custom(settings.fontName, size: small))
+                    .font(ReaderFonts.font(name: settings.fontName, size: small))
                     .tracking(small * 0.18)
                     .foregroundColor(settings.secondaryTextColor)
             }
             Text(chapterBreak.name)
-                .font(.custom(settings.fontName, size: nameSize))
+                .font(ReaderFonts.font(name: settings.fontName, size: nameSize))
                 .foregroundColor(settings.textColor)
                 .lineSpacing(nameSize * 0.08)
         }

@@ -707,7 +707,7 @@ struct RSVPView: View {
                                                         let fontSize = (offset == 0 ? 40 : 20) * settings.fontSizeMultiplier
                                                         
                                                         Text(String(character))
-                                                            .font(.custom(settings.fontName, size: fontSize))
+                                                            .font(ReaderFonts.font(name: settings.fontName, size: fontSize))
                                                             .foregroundColor(
                                                                 isORP
                                                                     ? settings.accentColor // Red for ORP letter
@@ -769,7 +769,7 @@ struct RSVPView: View {
                 if isScrubbing {
                     VStack(spacing: 4) {
                         Text(viewModel.word(at: scrubIndex))
-                            .font(.custom(settings.fontName, size: 28))
+                            .font(ReaderFonts.font(name: settings.fontName, size: 28))
                             .foregroundColor(settings.textColor)
                         
                         Text("\(scrubIndex + 1) / \(viewModel.totalWords)")

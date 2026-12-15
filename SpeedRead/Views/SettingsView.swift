@@ -224,7 +224,7 @@ private struct FontSettingsPage: View {
                     } label: {
                         HStack {
                             Text(SettingsManager.displayName(forFont: font))
-                                .font(.custom(font, size: 18))
+                                .font(ReaderFonts.font(name: font, size: 18))
                                 .foregroundColor(settings.textColor)
                             Spacer()
                             if settings.fontName == font {
@@ -506,7 +506,7 @@ private struct SettingsNavigationRow: View {
             Spacer()
             if let value {
                 Text(value)
-                    .font(.custom(valueFont, size: 15))
+                    .font(ReaderFonts.font(name: valueFont, size: 15))
                     .foregroundColor(settings.secondaryTextColor)
                     .lineLimit(1)
             }

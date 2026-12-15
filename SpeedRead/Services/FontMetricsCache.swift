@@ -15,7 +15,7 @@ class FontMetricsCache {
     
     /// Get or create a cached UIFont instance
     func font(name: String, size: CGFloat) -> UIFont {
-        let key = "\(name)-\(size)"
+        let key = "\(ReaderFonts.effectiveName(name))-\(size)"
         
         fontCacheLock.lock()
         defer { fontCacheLock.unlock() }
@@ -24,7 +24,7 @@ class FontMetricsCache {
             return cached
         }
         
-        let font = UIFont(name: name, size: size) ?? UIFont.systemFont(ofSize: size)
+        let font = ReaderFonts.uiFont(name: name, size: size)
         fontCache[key] = font
         return font
     }
@@ -37,7 +37,7 @@ class FontMetricsCache {
     
     /// Get or compute the width of a character with a given font
     func charWidth(_ char: String, fontName: String, fontSize: CGFloat) -> CGFloat {
-        let key = "\(char)-\(fontName)-\(fontSize)"
+        let key = "\(char)-\(ReaderFonts.effectiveName(fontName))-\(fontSize)"
         
         charWidthCacheLock.lock()
         defer { charWidthCacheLock.unlock() }

@@ -124,6 +124,8 @@
 		770000001111111100000009 /* ReadingDocument+Transferable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 770000001111111100000018 /* ReadingDocument+Transferable.swift */; };
 		77000000111111110000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 77000000111111110000001A /* Assets.xcassets */; };
 		77000000111111110000000B /* EBGaramond-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 77000000111111110000001B /* EBGaramond-Regular.ttf */; };
+		7700000011111111000000A1 /* EBGaramond-Italic.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 7700000011111111000000A3 /* EBGaramond-Italic.ttf */; };
+		7700000011111111000000A2 /* EBGaramond-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 7700000011111111000000A4 /* EBGaramond-Medium.ttf */; };
 		77000000111111110000000C /* SampleText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77000000111111110000001D /* SampleText.swift */; };
 		77000000111111110000000D /* ReadingDocument+Transferable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 770000001111111100000018 /* ReadingDocument+Transferable.swift */; };
 		77000000111111110000000E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77000000111111110000001F /* LibraryView.swift */; };
@@ -224,6 +226,8 @@
 		770000001111111100000018 /* ReadingDocument+Transferable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ReadingDocument+Transferable.swift"; sourceTree = "<group>"; };
 		77000000111111110000001A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		77000000111111110000001B /* EBGaramond-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "EBGaramond-Regular.ttf"; sourceTree = "<group>"; };
+		7700000011111111000000A3 /* EBGaramond-Italic.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "EBGaramond-Italic.ttf"; sourceTree = "<group>"; };
+		7700000011111111000000A4 /* EBGaramond-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "EBGaramond-Medium.ttf"; sourceTree = "<group>"; };
 		77000000111111110000001C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		77000000111111110000001D /* SampleText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleText.swift; sourceTree = "<group>"; };
 		77000000111111110000001F /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -431,6 +435,8 @@
 			isa = PBXGroup;
 			children = (
 				77000000111111110000001B /* EBGaramond-Regular.ttf */,
+				7700000011111111000000A3 /* EBGaramond-Italic.ttf */,
+				7700000011111111000000A4 /* EBGaramond-Medium.ttf */,
 			);
 			path = Fonts;
 			sourceTree = "<group>";
@@ -574,6 +580,8 @@
 			files = (
 				77000000111111110000000A /* Assets.xcassets in Resources */,
 				77000000111111110000000B /* EBGaramond-Regular.ttf in Resources */,
+				7700000011111111000000A1 /* EBGaramond-Italic.ttf in Resources */,
+				7700000011111111000000A2 /* EBGaramond-Medium.ttf in Resources */,
 				5DC0A15C2F80000000000001 /* en_zipf.txt in Resources */,
 				AB0E0000111111110000C012 /* explore_seed.json in Resources */,
 			);

@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct WordDisplayView: View {
+    /// iOS Bold Text: fonts resolve to a heavier weight, so redraw (and
+    /// re-measure the focus letter) when it changes.
+    @Environment(\.legibilityWeight) private var legibilityWeight
     let word: String
     let fontSize: CGFloat
     var fontName: String = "EBGaramond-Regular" // Default
@@ -40,6 +43,7 @@ struct WordDisplayView: View {
     @State private var isVisible = false
     
     var body: some View {
+        let _ = legibilityWeight
         if useAbsolutePositioning {
             GeometryReader { geometry in
                 ZStack {
@@ -93,7 +97,7 @@ struct WordDisplayView: View {
             ForEach(Array(word.enumerated()), id: \.offset) { index, character in
                 let isORP = (index == FontMetricsCache.orpIndex(for: word))
                 Text(String(character))
-                    .font(.custom(fontName, size: fontSize))
+                    .font(ReaderFonts.font(name: fontName, size: fontSize))
                     .foregroundColor(isORP && highlightsORP ? highlightColor : textColor)
             }
         }
@@ -130,7 +134,7 @@ struct WordDisplayView: View {
         }
         
         let offset = calculateORPOffset()
-        let wordWidth = word.size(withFont: UIFont(name: fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize)).width
+        let wordWidth = word.size(withFont: ReaderFonts.uiFont(name: fontName, size: fontSize)).width
         
         return anchorX - offset + (wordWidth / 2)
     }

@@ -20,6 +20,10 @@ struct ParagraphData: Identifiable {
     /// such chunks render with line spacing below instead of a paragraph gap,
     /// so the split paragraph reads as one continuous block.
     let joinsToNext: Bool
+    /// Book-style first-line indent: every body paragraph that follows
+    /// another body paragraph. Not after a heading, a blank line or at a
+    /// chunk seam, where a book starts flush left.
+    var indentsFirstLine: Bool = false
 }
 
 // MARK: - Normal Reading View
@@ -27,6 +31,8 @@ struct ParagraphData: Identifiable {
 struct NormalReadingView: View {
     @ObservedObject var viewModel: RSVPViewModel
     @ObservedObject var settings: SettingsManager
+    /// iOS Bold Text switches every paragraph to a heavier font.
+    @Environment(\.legibilityWeight) private var legibilityWeight
     var onTap: () -> Void
     var onWordLongPress: ((String) -> Void)?
 
@@ -79,7 +85,8 @@ struct NormalReadingView: View {
 
     var body: some View {
         GeometryReader { geo in
-        let textWidth = max(0, geo.size.width - horizontalPadding * 2)
+        let column = column(for: geo.size.width)
+        let textWidth = column.text
         Group {
             if allParagraphs.isEmpty {
                 // Scroll content mounts only after the initial position is
@@ -88,7 +95,7 @@ struct NormalReadingView: View {
                 // scroll could commit into currentIndex.
                 settings.backgroundColor
             } else {
-                readerScrollView(textWidth: textWidth)
+                readerScrollView(textWidth: textWidth, sidePadding: column.padding)
             }
         }
         .onAppear {
@@ -118,6 +125,7 @@ struct NormalReadingView: View {
         // fires here), so pin the reader's paragraph back to the top.
         .onChange(of: settings.fontSizeMultiplier) { _, _ in reanchorAfterRelayout() }
         .onChange(of: settings.fontName) { _, _ in reanchorAfterRelayout() }
+        .onChange(of: legibilityWeight) { _, _ in reanchorAfterRelayout() }
         .onChange(of: textWidth) { _, _ in reanchorAfterRelayout() }
         }
     }
@@ -128,7 +136,7 @@ struct NormalReadingView: View {
     /// the view back to the old offset on a later layout pass, e.g. when the
     /// HUD toggles).
     @ViewBuilder
-    private func readerScrollView(textWidth: CGFloat) -> some View {
+    private func readerScrollView(textWidth: CGFloat, sidePadding: CGFloat) -> some View {
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(windowedParagraphs) { paragraph in
@@ -138,7 +146,8 @@ struct NormalReadingView: View {
                         } else if let level = paragraph.headingLevel {
                             // Heading paragraph
                             let heading = headingFontComponents(level: level)
-                            let headingLineSpacing = baseFontSize * settings.fontSizeMultiplier * 0.35
+                            let headingLineSpacing = lineSpacing(name: heading.name, size: heading.size,
+                                                                 multiple: headingLineHeight)
                             ParagraphTextKitView(
                                 text: paragraph.text,
                                 fontName: heading.name,
@@ -169,22 +178,28 @@ struct NormalReadingView: View {
                                 alignment: .topLeading
                             )
                             .id(paragraph.id)
-                            .padding(.horizontal, horizontalPadding)
+                            .padding(.horizontal, sidePadding)
                             .padding(.top, headingTopSpacing(level: level))
                             .padding(.bottom, headingBottomSpacing(level: level))
                             .onAppear { extendWindowIfNeeded(visibleID: paragraph.id) }
                         } else {
                             // Body paragraph
-                            let bodySize = baseFontSize * settings.fontSizeMultiplier
+                            let bodySize = bodyFontSize
+                            let bodyLineSpacing = lineSpacing(name: settings.fontName, size: bodySize,
+                                                              multiple: bodyLineHeight)
+                            let indent = paragraph.indentsFirstLine ? bodySize * paragraphIndentEms : 0
+                            let bodyAlignment: NSTextAlignment = justifies(textWidth: textWidth) ? .justified : .natural
                             ParagraphTextKitView(
                                 text: paragraph.text,
                                 fontName: settings.fontName,
                                 fontSize: bodySize,
                                 textColor: UIColor(settings.textColor),
-                                tracking: 0.2,
-                                lineSpacing: bodySize * 0.45,
-                                alignment: .natural,
+                                tracking: 0,
+                                lineSpacing: bodyLineSpacing,
+                                alignment: bodyAlignment,
                                 availableWidth: textWidth,
+                                firstLineIndent: indent,
+                                hyphenate: true,
                                 isTokenJoined: paragraph.isTokenJoined,
                                 paragraphID: paragraph.id,
                                 highlightedTokenIndex: localHighlightIndex(for: paragraph),
@@ -198,20 +213,23 @@ struct NormalReadingView: View {
                                     text: paragraph.text,
                                     fontName: settings.fontName,
                                     fontSize: bodySize,
-                                    tracking: 0.2,
-                                    lineSpacing: bodySize * 0.45,
-                                    alignment: .natural,
+                                    tracking: 0,
+                                    lineSpacing: bodyLineSpacing,
+                                    alignment: bodyAlignment,
+                                    firstLineIndent: indent,
+                                    hyphenate: true,
                                     width: textWidth
                                 ),
                                 alignment: .topLeading
                             )
                             .id(paragraph.id)
-                            .padding(.horizontal, horizontalPadding)
-                            // Continuation chunks of one split paragraph get
-                            // line spacing, not a paragraph gap, so the split
-                            // is invisible (preferredHeight adds no trailing
-                            // line spacing — zero here would butt lines).
-                            .padding(.bottom, paragraph.joinsToNext ? bodySize * 0.45 : paragraphSpacing)
+                            .padding(.horizontal, sidePadding)
+                            // One line's spacing below every paragraph keeps
+                            // the line rhythm unbroken (preferredHeight adds no
+                            // trailing line spacing — zero here would butt
+                            // lines); the first-line indent marks paragraphs,
+                            // as in a printed book.
+                            .padding(.bottom, bodyLineSpacing)
                             .onAppear { extendWindowIfNeeded(visibleID: paragraph.id) }
                         }
                     }
@@ -348,10 +366,49 @@ struct NormalReadingView: View {
 
     // MARK: - Typography Constants
 
-    private var baseFontSize: CGFloat { 18 }
-    private var paragraphSpacing: CGFloat { 20 }
-    private var emptyLineSpacing: CGFloat { 16 }
-    private var horizontalPadding: CGFloat { 28 }
+    //
+    // Book conventions, as Apple Books does by default: justified and
+    // hyphenated text, paragraphs marked by a first-line indent rather than a
+    // gap, about 1.45x line height, no added letter-spacing on body text, and
+    // a column capped near 65 characters so wide screens keep short lines.
+
+    /// Body size in points. The text-size setting (0.5–1.25) is shared with
+    /// the speed reader, where it scales one big word; here it maps onto a
+    /// book range (13pt smallest, 17pt default, 22pt largest), then adjusts
+    /// for the font's x-height so every font looks the same size. The
+    /// default gives about 42 characters a line on a phone, like a paperback.
+    private var bodyFontSize: CGFloat {
+        let m = CGFloat(settings.fontSizeMultiplier)
+        let points = m <= 1 ? 13 + (m - 0.5) * 8 : 17 + (m - 1) * 20
+        return ReaderFonts.opticalSize(name: settings.fontName, size: points)
+    }
+    private let bodyLineHeight: CGFloat = 1.45
+    private let headingLineHeight: CGFloat = 1.2
+    private let paragraphIndentEms: CGFloat = 1.3
+    private let sideMargin: CGFloat = 30
+    private var emptyLineSpacing: CGFloat { bodyFontSize * bodyLineHeight }
+
+    /// Extra space below each line that brings it to `multiple` × the font
+    /// size. From the font's own line height, so every font gets the same
+    /// spacing (fonts' built-in line heights differ by up to 20%).
+    private func lineSpacing(name: String, size: CGFloat, multiple: CGFloat) -> CGFloat {
+        max(0, size * multiple - ReaderFonts.uiFont(name: name, size: size).lineHeight)
+    }
+
+    /// Justify only when a line holds about 36 characters or more. Narrower
+    /// (large text), justified lines open wide gaps between words, so they
+    /// go ragged-right, as print does for narrow columns.
+    private func justifies(textWidth: CGFloat) -> Bool {
+        let charWidth = ReaderFonts.averageCharWidth(name: settings.fontName) * bodyFontSize
+        guard charWidth > 0 else { return true }
+        return textWidth / charWidth >= 36
+    }
+
+    /// Text column width and the side padding that centres it.
+    private func column(for width: CGFloat) -> (text: CGFloat, padding: CGFloat) {
+        let text = max(0, min(width - sideMargin * 2, bodyFontSize * 33))
+        return (text, max(0, (width - text) / 2))
+    }
     /// Content inset clearing the top bar — the line the reader's position
     /// is measured from.
     private var topContentMargin: CGFloat { 56 }
@@ -384,7 +441,7 @@ struct NormalReadingView: View {
     }
 
     private func headingFontComponents(level: Int) -> (name: String, size: CGFloat) {
-        let size = baseFontSize * settings.fontSizeMultiplier * headingFontSizeMultiplier(level: level)
+        let size = bodyFontSize * headingFontSizeMultiplier(level: level)
         let fontName = settings.fontName
 
         // For level 1-2 headings, try a heavier weight variant
@@ -392,7 +449,7 @@ struct NormalReadingView: View {
             let mediumName = fontName
                 .replacingOccurrences(of: "-Regular", with: "-Medium")
                 .replacingOccurrences(of: "-Light", with: "-Regular")
-            if mediumName != fontName, UIFont(name: mediumName, size: size) != nil {
+            if mediumName != fontName, ReaderFonts.exists(mediumName) {
                 return (mediumName, size)
             }
         }
@@ -594,6 +651,18 @@ struct NormalReadingView: View {
                 ))
                 globalID += 1
             }
+        }
+
+        // Indent a body paragraph only when it follows the end of another.
+        var previousBodyEnded = false
+        for i in result.indices {
+            let paragraph = result[i]
+            guard !paragraph.isEmpty, paragraph.headingLevel == nil else {
+                previousBodyEnded = false
+                continue
+            }
+            result[i].indentsFirstLine = previousBodyEnded
+            previousBodyEnded = !paragraph.joinsToNext
         }
 
         return result

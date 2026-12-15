@@ -18,6 +18,11 @@ struct ParagraphTextKitView: UIViewRepresentable {
     let lineSpacing: CGFloat
     let alignment: NSTextAlignment
     let availableWidth: CGFloat
+    /// Indent of the first line, in points (book-style paragraphs).
+    var firstLineIndent: CGFloat = 0
+    /// Break long words across lines — keeps justified text from opening
+    /// wide gaps between words on a narrow column.
+    var hyphenate: Bool = false
     /// True when `text` is tokens joined by single spaces (chunked paragraphs)
     /// — token ranges then come from a plain space split, which is exact.
     var isTokenJoined: Bool = false
@@ -58,6 +63,8 @@ struct ParagraphTextKitView: UIViewRepresentable {
             tracking: tracking,
             lineSpacing: lineSpacing,
             alignment: alignment,
+            firstLineIndent: firstLineIndent,
+            hyphenate: hyphenate,
             width: availableWidth,
             isTokenJoined: isTokenJoined
         )
@@ -75,7 +82,7 @@ struct ParagraphTextKitView: UIViewRepresentable {
     }
 
     static func resolveFont(name: String, size: CGFloat) -> UIFont {
-        UIFont(name: name, size: size) ?? .systemFont(ofSize: size)
+        ReaderFonts.uiFont(name: name, size: size)
     }
 
     // MARK: - Height Measurement
@@ -97,9 +104,10 @@ struct ParagraphTextKitView: UIViewRepresentable {
     /// SwiftUI body for every visible row on every layout pass.
     static func preferredHeight(text: String, fontName: String, fontSize: CGFloat,
                                 tracking: CGFloat, lineSpacing: CGFloat,
-                                alignment: NSTextAlignment, width: CGFloat) -> CGFloat {
+                                alignment: NSTextAlignment, firstLineIndent: CGFloat = 0,
+                                hyphenate: Bool = false, width: CGFloat) -> CGFloat {
         guard width > 0, !text.isEmpty else { return 0 }
-        let key = "\(text.count)|\(text.hashValue)|\(fontName)|\(fontSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(width)|\(SettingsManager.shared.showCitationMarkers)"
+        let key = "\(text.count)|\(text.hashValue)|\(ReaderFonts.effectiveName(fontName))|\(fontSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(firstLineIndent)|\(hyphenate)|\(width)|\(SettingsManager.shared.showCitationMarkers)"
         if let cached = heightCache[key] { return cached }
 
         measuringStorage.setAttributedString(attributedString(
@@ -108,7 +116,9 @@ struct ParagraphTextKitView: UIViewRepresentable {
             textColor: .black,
             tracking: tracking,
             lineSpacing: lineSpacing,
-            alignment: alignment
+            alignment: alignment,
+            firstLineIndent: firstLineIndent,
+            hyphenate: hyphenate
         ))
         measuringContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         measuringLayoutManager.ensureLayout(for: measuringContainer)
@@ -121,16 +131,21 @@ struct ParagraphTextKitView: UIViewRepresentable {
 
     static func attributedString(text: String, font: UIFont, textColor: UIColor,
                                  tracking: CGFloat, lineSpacing: CGFloat,
-                                 alignment: NSTextAlignment) -> NSAttributedString {
+                                 alignment: NSTextAlignment, firstLineIndent: CGFloat = 0,
+                                 hyphenate: Bool = false) -> NSAttributedString {
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineSpacing = lineSpacing
         paragraphStyle.alignment = alignment
-        let attributes: [NSAttributedString.Key: Any] = [
+        paragraphStyle.firstLineHeadIndent = firstLineIndent
+        paragraphStyle.hyphenationFactor = hyphenate ? 1 : 0
+        var attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: textColor,
-            .kern: tracking,
             .paragraphStyle: paragraphStyle
         ]
+        // .tracking adds even spacing on top of the font's pair kerning;
+        // .kern (even 0) replaces kerning altogether.
+        if tracking != 0 { attributes[.tracking] = tracking }
         let hidden = RaisedText.hiddenRanges(in: text, showMarkers: SettingsManager.shared.showCitationMarkers)
         guard !hidden.isEmpty else { return NSAttributedString(string: text, attributes: attributes) }
         // Hidden citation markers stay in the text (token ranges must match
@@ -211,15 +226,16 @@ final class TextKitParagraphUIView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(text: String, font: UIFont, textColor: UIColor, tracking: CGFloat,
-                   lineSpacing: CGFloat, alignment: NSTextAlignment, width: CGFloat,
-                   isTokenJoined: Bool) {
-        let key = "\(text.count)|\(text.hashValue)|\(font.fontName)|\(font.pointSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(width)|\(textColor.hash)|\(SettingsManager.shared.showCitationMarkers)"
+                   lineSpacing: CGFloat, alignment: NSTextAlignment, firstLineIndent: CGFloat,
+                   hyphenate: Bool, width: CGFloat, isTokenJoined: Bool) {
+        let key = "\(text.count)|\(text.hashValue)|\(font.fontName)|\(font.pointSize)|\(tracking)|\(lineSpacing)|\(alignment.rawValue)|\(firstLineIndent)|\(hyphenate)|\(width)|\(textColor.hash)|\(SettingsManager.shared.showCitationMarkers)"
         guard key != configuredKey else { return }
         configuredKey = key
 
         textStorage.setAttributedString(ParagraphTextKitView.attributedString(
             text: text, font: font, textColor: textColor,
-            tracking: tracking, lineSpacing: lineSpacing, alignment: alignment
+            tracking: tracking, lineSpacing: lineSpacing, alignment: alignment,
+            firstLineIndent: firstLineIndent, hyphenate: hyphenate
         ))
         textContainer.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         // Token-joined text (chunks): ranges = space split, exact 1:1 with the
@@ -287,10 +303,18 @@ final class TextKitParagraphUIView: UIView {
     }
 
     /// Bounding rect (view coordinates) of a token, from the live layout.
+    /// A word hyphenated across two lines gives the part on its first line,
+    /// not one box spanning both.
     func rect(forTokenIndex index: Int) -> CGRect? {
         guard index >= 0, index < tokenNSRanges.count else { return nil }
         let glyphRange = layoutManager.glyphRange(forCharacterRange: tokenNSRanges[index], actualCharacterRange: nil)
-        let rect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        var firstLine: CGRect? = nil
+        layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, lineGlyphRange, stop in
+            let part = NSIntersectionRange(lineGlyphRange, glyphRange)
+            firstLine = self.layoutManager.boundingRect(forGlyphRange: part, in: self.textContainer)
+            stop.pointee = true
+        }
+        let rect = firstLine ?? layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
         return rect.isEmpty ? nil : rect
     }
 
