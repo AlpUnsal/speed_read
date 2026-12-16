@@ -11,6 +11,7 @@ struct InboxView: View {
     /// A book was picked: the reader opens once this sheet has fully gone
     /// (it can't present while the sheet is still closing).
     @State private var openWhenClosed = false
+    @State private var showSafariSetup = false
     @AppStorage("inboxSortOption") private var sortOptionRaw: Int = FolderSortOption.newestFirst.rawValue
 
     private var sortOption: FolderSortOption {
@@ -134,8 +135,14 @@ struct InboxView: View {
         SheetEmptyState(
             symbol: "tray",
             title: "Nothing new",
-            message: "Share an article or file to Axilo from Safari or any app, and it lands here."
+            message: "Share an article or file to Axilo from Safari or any app, and it lands here.",
+            actionTitle: SafariExtensionStatus.hasBeenUsed ? nil : "Read in Safari instead",
+            action: { showSafariSetup = true }
         )
+        .sheet(isPresented: $showSafariSetup) {
+            SafariSetupSheet()
+                .appSheetStyle()
+        }
     }
 
     // MARK: - Inbox Item Row

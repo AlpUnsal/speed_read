@@ -1106,7 +1106,7 @@ struct RSVPView: View {
                                 let extensionScreenFigure = FigureAnnotation(
                                     id: UUID(),
                                     wordIndex: neededIndex + 1,
-                                    caption: nil,
+                                    caption: "These steps are always in Settings, under Safari Extension.",
                                     imageFileName: "tutorial_extension_screen"
                                 )
                                 viewModel.setFigureAnnotations([extensionScreenFigure])
@@ -1722,8 +1722,9 @@ struct RSVPView: View {
                         
                         Spacer()
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
-                    
+
                     Button(action: { closeFigureViewer() }) {
                         Image(systemName: "xmark")
                             .font(.system(size: 16, weight: .light))

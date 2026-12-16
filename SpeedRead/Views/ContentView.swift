@@ -9,6 +9,8 @@ struct ContentView: View {
     @State private var showLibrary = false
     @State private var currentDocument: ReadingDocument? = nil
     @State private var isReading = false
+    /// Once, after the first web article shared in: the Safari steps.
+    @State private var showSafariNudge = false
     @State private var showContent = false
     @State private var selectedTab = 1
     @State private var isProcessingDocument = false
@@ -197,9 +199,20 @@ struct ContentView: View {
         // open and back down to close. The tabs stay alive underneath, and
         // show through when the reader is swiped out sideways (the reader
         // paints its own background, so the cover itself is clear).
-        .fullScreenCover(item: readingDocument, onDismiss: { currentDocument = nil }) { doc in
+        .fullScreenCover(item: readingDocument, onDismiss: {
+            currentDocument = nil
+            // Someone who shares web articles in hasn't found the Safari
+            // extension yet: show them, once, as they finish reading one.
+            if SafariExtensionStatus.takeNudge() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showSafariNudge = true }
+            }
+        }) { doc in
             readerScreen(for: doc)
                 .presentationBackground(.clear)
+        }
+        .sheet(isPresented: $showSafariNudge) {
+            SafariSetupSheet(intro: "Next time, skip the share sheet. Axilo can open any article right in Safari, in two taps. It takes a minute to set up, once.")
+                .appSheetStyle()
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()

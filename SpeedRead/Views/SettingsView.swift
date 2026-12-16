@@ -5,6 +5,7 @@ private enum SettingsPage: Hashable {
     case speedReading
     case font
     case deviceBooks
+    case safari
 }
 
 /// Settings sheet. The main page holds what people change most (look and
@@ -54,6 +55,10 @@ struct SettingsView: View {
                                      onClose: { close() })
                 case .deviceBooks:
                     DeviceBooksSettingsPage(onClose: { close() })
+                case .safari:
+                    SettingsPageScaffold(title: "Safari Extension", onClose: { close() }) {
+                        SafariSetupGuide()
+                    }
                 }
             }
         }
@@ -112,6 +117,15 @@ struct SettingsView: View {
                 NavigationLink(value: SettingsPage.deviceBooks) {
                     SettingsNavigationRow(title: "Device Books",
                                           value: deviceScanner.folderName ?? "Not set up")
+                }
+                .buttonStyle(.plain)
+                SettingsDivider()
+                NavigationLink(value: SettingsPage.safari) {
+                    // iOS can't tell us whether the extension is on; we only
+                    // know once it has opened Axilo. Until then, claim nothing
+                    // (people set up before this version would read "Not set up").
+                    SettingsNavigationRow(title: "Safari Extension",
+                                          value: SafariExtensionStatus.hasBeenUsed ? "On" : nil)
                 }
                 .buttonStyle(.plain)
             }

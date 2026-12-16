@@ -5,6 +5,7 @@
   "description": "Read articles faster with RSVP and scrolling modes.",
   "permissions": [
     "activeTab",
+    "nativeMessaging",
     "storage"
   ],
   "action": {

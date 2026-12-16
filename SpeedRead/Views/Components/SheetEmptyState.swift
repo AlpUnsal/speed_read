@@ -6,6 +6,9 @@ struct SheetEmptyState: View {
     let symbol: String
     let title: String
     let message: String
+    /// An optional button under the message.
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
     @ObservedObject private var settings = SettingsManager.shared
 
     var body: some View {
@@ -34,8 +37,20 @@ struct SheetEmptyState: View {
                     .lineSpacing(2)
                     .frame(maxWidth: 270)
             }
+            .accessibilityElement(children: .combine)
+
+            if let actionTitle, let action {
+                Button(action: action) {
+                    Text(actionTitle)
+                        .font(.custom("EBGaramond-Regular", size: 17))
+                        .foregroundStyle(settings.accentColor)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 9)
+                        .overlay(Capsule().stroke(settings.accentColor.opacity(0.4), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .accessibilityElement(children: .combine)
         // Optically centred: a touch above the true middle, which reads as
         // low on a tall sheet.
         .padding(.bottom, 40)

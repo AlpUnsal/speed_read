@@ -29,6 +29,10 @@ class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 
         os_log(.default, "Received message from browser.runtime.sendNativeMessage: %@ (profile: %@)", String(describing: message), profile?.uuidString ?? "none")
 
+        // The popup reports each time Axilo opens in Safari, so the app can
+        // tell it's set up (iOS gives apps no way to ask).
+        SafariExtensionStatus.noteUsed()
+
         let response = NSExtensionItem()
         if #available(iOS 15.0, macOS 11.0, *) {
             response.userInfo = [ SFExtensionMessageKey: [ "echo": message ] ]

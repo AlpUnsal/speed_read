@@ -251,6 +251,7 @@
 		5D58F1D32F31361E00E08ACB /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				AxiloWeb.entitlements,
 				Info.plist,
 			);
 			target = 5D58F1B92F31361E00E08ACB /* AxiloWeb */;
@@ -817,6 +818,7 @@
 		5D58F1D52F31361E00E08ACB /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AxiloWeb/AxiloWeb.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 6UVX9Y7LZY;
@@ -852,6 +854,7 @@
 		5D58F1D62F31361E00E08ACB /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = AxiloWeb/AxiloWeb.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = 6UVX9Y7LZY;
