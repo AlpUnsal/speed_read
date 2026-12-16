@@ -93,6 +93,9 @@ struct RSVPView: View {
     // Double-tap tracking (manual, to avoid SwiftUI's single-tap delay)
     @State private var lastRightTapTime: Date = .distantPast
     @State private var lastLeftTapTime: Date = .distantPast
+    /// The skip mark on screen, if any, and the timer that takes it away.
+    @State private var skipFlash: SkipFlash? = nil
+    @State private var skipFlashHide: DispatchWorkItem? = nil
 
     // Navigation & Search state
     @State private var showSearch = false
@@ -164,21 +167,41 @@ struct RSVPView: View {
                         .ignoresSafeArea()
                     } else {
                     // Word Display (centered with ORP anchor)
+                    // A scene break shows its mark instead of the symbols
+                    // (the focus lines stay, framing it).
+                    let shownWord = viewModel.sceneBreakID == nil ? viewModel.currentWord : ""
+                    let wordSize = WordDisplayView.fontSize(for: shownWord) * settings.fontSizeMultiplier * landscapeScale
                     WordDisplayView(
-                        word: viewModel.currentWord,
-                        fontSize: WordDisplayView.fontSize(for: viewModel.currentWord) * settings.fontSizeMultiplier * landscapeScale,
+                        word: shownWord,
+                        fontSize: wordSize,
                         fontName: settings.fontName,
                         theme: settings.theme
                     )
+                    .overlay {
+                        // The mark runs its own entrance and exit, timed to
+                        // the hold, so it comes and goes with no transition:
+                        // the word before is already gone when it appears,
+                        // and it has faded itself out before the next word.
+                        if let breakID = viewModel.sceneBreakID {
+                            SceneBreakMark(fontSize: wordSize,
+                                           highlight: WordDisplayView.highlightColor(for: settings.theme),
+                                           text: WordDisplayView.textColor(for: settings.theme),
+                                           duration: viewModel.sceneBreakSeconds,
+                                           isPlaying: viewModel.isPlaying)
+                                .id(breakID)
+                                .transition(.identity)
+                        }
+                    }
                     .contentShape(Rectangle())
                     // Fades out for the title card; the next chapter's first
-                    // word fades back in once the card has nearly gone. Scoped
-                    // to opacity alone, so the word itself never crossfades
-                    // from the old chapter's last word.
+                    // word comes back (a near-snap, like any word) only once
+                    // the card has fully gone.
+                    // Scoped to opacity alone, so the word itself never
+                    // crossfades from the old chapter's last word.
                     .animation(viewModel.chapterBreak == nil
                                ? .easeOut(duration: ChapterBreak.wordRevealDuration)
                                     .delay(ChapterBreak.wordRevealDelay)
-                               : .easeOut(duration: 0.2)) {
+                               : .easeOut(duration: ChapterBreak.wordHideDuration)) {
                         $0.opacity(viewModel.chapterBreak == nil ? 1 : 0)
                     }
                     .offset(y: (showFigureViewer && !showFigureExpanded) ? mainGeo.size.height * 0.15 : 0)
@@ -212,14 +235,16 @@ struct RSVPView: View {
                                 .contentShape(Rectangle())
                                 .onTapGesture { handlePlayPause() }
                                 .id(chapterBreak.startIndex)
-                                // In only once the last word has gone; out before
-                                // the first word fades in, so they never overlap.
+                                // In only once the last word has fully gone; out
+                                // before the first word starts, so they never overlap.
                                 .transition(.asymmetric(
-                                    insertion: .opacity.animation(.easeInOut(duration: 0.4).delay(0.2)),
+                                    insertion: .opacity.animation(
+                                        .easeInOut(duration: ChapterBreak.cardRevealDuration)
+                                            .delay(ChapterBreak.cardRevealDelay)),
                                     removal: .opacity))
                         }
                     }
-                    .animation(.easeIn(duration: ChapterBreak.cardFadeOut),
+                    .animation(.easeInOut(duration: ChapterBreak.cardFadeOut),
                                value: viewModel.chapterBreak?.startIndex)
 
                     // Dialogue indicator bar (right side)
@@ -232,6 +257,31 @@ struct RSVPView: View {
                             .animation(.easeInOut(duration: 0.15), value: viewModel.isInsideDialogue)
                             .allowsHitTesting(false)
                     }
+
+                    // 10-second skip: a soft glow blooming from where the
+                    // reader tapped (or that side, for the buttons). It runs
+                    // its own entrance, repeats and exit; the fade only covers
+                    // a run cut short by a skip the other way. Spans the whole
+                    // screen.
+                    ZStack {
+                        if let flash = skipFlash {
+                            SkipIndicator(flash: flash,
+                                          shade: settings.textColor,
+                                          ink: settings.secondaryTextColor,
+                                          isDark: settings.theme.colorScheme == .dark,
+                                          fontName: settings.fontName,
+                                          lineY: mainGeo.size.height / 2
+                                            + ((showFigureViewer && !showFigureExpanded) ? mainGeo.size.height * 0.15 : 0),
+                                          lineFontSize: 48 * settings.fontSizeMultiplier * landscapeScale,
+                                          safeArea: mainGeo.safeAreaInsets)
+                                .id(flash.id)
+                                .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.2), value: skipFlash?.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
                 }
                 
                 // UI Overlay
@@ -364,6 +414,7 @@ struct RSVPView: View {
                                 } else {
                                     viewModel.skipBackward(by: max(1, skipCount))
                                 }
+                                showSkip(.backward)
                             }) {
                                 Image(systemName: "gobackward.10")
                                 .font(.system(size: 20, weight: .light))
@@ -396,6 +447,7 @@ struct RSVPView: View {
                                 } else {
                                     viewModel.skipForward(by: max(1, skipCount))
                                 }
+                                showSkip(.forward)
                             }) {
                                 Image(systemName: "goforward.10")
                                     .font(.system(size: 20, weight: .light))
@@ -487,7 +539,7 @@ struct RSVPView: View {
                                     }
                                 }
                         )
-                        .onTapGesture {
+                        .onTapGesture(coordinateSpace: .global) { location in
                             let now = Date()
                             let elapsed = now.timeIntervalSince(lastRightTapTime)
                             lastRightTapTime = now
@@ -498,6 +550,7 @@ struct RSVPView: View {
                                 let wasPlaying = viewModel.isPlaying
                                 viewModel.skipForward(seconds: 10)
                                 if wasPlaying { viewModel.play() }
+                                showSkip(.forward, at: location)
                                 let impact = UIImpactFeedbackGenerator(style: .medium)
                                 impact.impactOccurred()
                                 lastRightTapTime = .distantPast
@@ -628,12 +681,7 @@ struct RSVPView: View {
                                             }
                                         }
                                         
-                                        // Calculate word offset based on drag from base
-                                        let sensitivity: CGFloat = 30.0 // pixels per word
-                                        let wordOffset = Int(-value.translation.height / sensitivity)
-                                        let newPeekIndex = peekBaseIndex + wordOffset
-                                        peekIndex = max(0, min(newPeekIndex, viewModel.totalWords - 1))
-                                        peekDragOffset = value.translation.height.truncatingRemainder(dividingBy: sensitivity)
+                                        scrollPeek(translation: value.translation.height)
                                     }
                                     .onEnded { value in
                                         peekZoneDragActive = false
@@ -648,7 +696,7 @@ struct RSVPView: View {
                                         peekDragOffset = 0
                                     }
                             )
-                            .onTapGesture {
+                            .onTapGesture(coordinateSpace: .global) { location in
                                 let now = Date()
                                 let elapsed = now.timeIntervalSince(lastLeftTapTime)
                                 lastLeftTapTime = now
@@ -659,6 +707,7 @@ struct RSVPView: View {
                                     let wasPlaying = viewModel.isPlaying
                                     viewModel.skipBackward(seconds: 10)
                                     if wasPlaying { viewModel.play() }
+                                    showSkip(.backward, at: location)
                                     let impact = UIImpactFeedbackGenerator(style: .medium)
                                     impact.impactOccurred()
                                     lastLeftTapTime = .distantPast
@@ -678,81 +727,95 @@ struct RSVPView: View {
                             .opacity(0.95)
                             .ignoresSafeArea()
                         
-                        // Word list centered on peekIndex - tap word to jump
-                        VStack(spacing: 12) {
-                            let halfCount = isLandscape ? 3 : 7
-                            ForEach(-halfCount...halfCount, id: \.self) { offset in
+                        // Word list centered on peekIndex - tap word to jump.
+                        // Laid out from the centre word outward, so chapter
+                        // dividers never move the word under the centre line.
+                        let peekLayout = PeekWheelLayout(
+                            center: peekIndex, total: viewModel.totalWords,
+                            halfCount: isLandscape ? 3 : 7,
+                            pitch: Self.peekRowPitch, dividerSpace: Self.peekDividerSpace,
+                            chapterStarts: Set(viewModel.chapterBreakStarts))
+                        let peekReach = CGFloat(isLandscape ? 3 : 7) * Self.peekRowPitch
+                        ZStack {
+                            ForEach(peekLayout.dividers) { divider in
+                                let chapter = viewModel.chapterBreaks[divider.start]
+                                PeekChapterDivider(
+                                    title: chapter?.label ?? chapter?.name ?? "",
+                                    isLabel: chapter?.label != nil,
+                                    fontName: settings.fontName,
+                                    color: settings.secondaryTextColor,
+                                    strength: 1 - 0.55 * Double(abs(divider.y) / peekReach))
+                                    .offset(y: divider.y)
+                            }
+                            ForEach(peekLayout.rows) { row in
+                                let offset = row.offset
                                 let wordIndex = peekIndex + offset
-                                if wordIndex >= 0 && wordIndex < viewModel.totalWords {
-                                    HStack(spacing: 40) {
-                                        // Horizontal line for current position (left side)
-                                        if offset == 0 {
-                                            Rectangle()
-                                                .fill(settings.textColor.opacity(0.3))
-                                                .frame(width: 40, height: 1)
-                                        } else {
-                                            Spacer().frame(width: 40)
-                                        }
-                                        
-                                        // Build word with ORP highlighting
-                                        // Build word row with geometry for fixed lines
-                                        GeometryReader { geo in
-                                            ZStack {
-                                                // The word itself
-                                                HStack(spacing: 0) {
-                                                    ForEach(Array(viewModel.word(at: wordIndex).enumerated()), id: \.offset) { charIndex, character in
-                                                        let word = viewModel.word(at: wordIndex)
-                                                        let orpIndex = FontMetricsCache.orpIndex(for: word)
-                                                        let isORP = (offset == 0 && charIndex == orpIndex)
-                                                        let fontSize = (offset == 0 ? 40 : 20) * settings.fontSizeMultiplier
-                                                        
-                                                        Text(String(character))
-                                                            .font(ReaderFonts.font(name: settings.fontName, size: fontSize))
-                                                            .foregroundColor(
-                                                                isORP
-                                                                    ? settings.accentColor // Red for ORP letter
-                                                                    : (offset == 0 
-                                                                        ? settings.textColor 
-                                                                        : settings.textColor.opacity(0.4 - Double(abs(offset)) * 0.04))
-                                                            )
-                                                            .fontWeight(.regular)
-                                                    }
+                                HStack(spacing: 40) {
+                                    // Horizontal line for current position (left side)
+                                    if offset == 0 {
+                                        Rectangle()
+                                            .fill(settings.textColor.opacity(0.3))
+                                            .frame(width: 40, height: 1)
+                                    } else {
+                                        Spacer().frame(width: 40)
+                                    }
+                                    
+                                    // Build word with ORP highlighting
+                                    // Build word row with geometry for fixed lines
+                                    GeometryReader { geo in
+                                        ZStack {
+                                            // The word itself
+                                            HStack(spacing: 0) {
+                                                ForEach(Array(viewModel.word(at: wordIndex).enumerated()), id: \.offset) { charIndex, character in
+                                                    let word = viewModel.word(at: wordIndex)
+                                                    let orpIndex = FontMetricsCache.orpIndex(for: word)
+                                                    let isORP = (offset == 0 && charIndex == orpIndex)
+                                                    let fontSize = (offset == 0 ? 40 : 20) * settings.fontSizeMultiplier
+                                                    
+                                                    Text(String(character))
+                                                        .font(ReaderFonts.font(name: settings.fontName, size: fontSize))
+                                                        .foregroundColor(
+                                                            isORP
+                                                                ? settings.accentColor // Red for ORP letter
+                                                                : (offset == 0 
+                                                                    ? settings.textColor 
+                                                                    : settings.textColor.opacity(0.4 - Double(abs(offset)) * 0.04))
+                                                        )
+                                                        .fontWeight(.regular)
                                                 }
-                                                .fixedSize(horizontal: true, vertical: false)
-                                                .offset(x: offset == 0 ? calculateORPOffset(for: viewModel.word(at: wordIndex), in: geo) : 0)
-                                                .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                                                
-
                                             }
-                                        }
-                                        .frame(height: 40)
-                                        
-                                        // Horizontal line for current position (right side)
-                                        if offset == 0 {
-                                            Rectangle()
-                                                .fill(settings.textColor.opacity(0.3))
-                                                .frame(width: 40, height: 1)
-                                        } else {
-                                            Spacer().frame(width: 40)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .offset(x: offset == 0 ? calculateORPOffset(for: viewModel.word(at: wordIndex), in: geo) : 0)
+                                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                                            
+
                                         }
                                     }
-                                    .onTapGesture {
-                                        jumpToWordAndDismiss(wordIndex)
+                                    .frame(height: 40)
+                                    
+                                    // Horizontal line for current position (right side)
+                                    if offset == 0 {
+                                        Rectangle()
+                                            .fill(settings.textColor.opacity(0.3))
+                                            .frame(width: 40, height: 1)
+                                    } else {
+                                        Spacer().frame(width: 40)
                                     }
                                 }
+                                .onTapGesture {
+                                    jumpToWordAndDismiss(wordIndex)
+                                }
+                                .offset(y: row.y)
                             }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .offset(y: peekDragOffset * 0.3 + ((showFigureViewer && !showFigureExpanded) ? UIScreen.main.bounds.height * 0.15 : 0))
                     }
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture()
                             .onChanged { value in
-                                let sensitivity: CGFloat = 30.0
-                                let wordOffset = Int(-value.translation.height / sensitivity)
-                                let newPeekIndex = peekBaseIndex + wordOffset
-                                peekIndex = max(0, min(newPeekIndex, viewModel.totalWords - 1))
-                                peekDragOffset = value.translation.height.truncatingRemainder(dividingBy: sensitivity)
+                                scrollPeek(translation: value.translation.height)
                             }
                             .onEnded { _ in
                                 peekBaseIndex = peekIndex
@@ -1301,6 +1364,37 @@ struct RSVPView: View {
     /// Icon colour for reader chrome. On iOS 26 the icons sit on glass, so
     /// they follow the theme's secondary text colour for contrast in dark
     /// themes; earlier systems keep the original flat grey.
+    /// Shows the skip mark, glowing from `point` (global coordinates) when
+    /// the skip came from a tap in the reader. Skipping the same way again
+    /// while it's up (or still fading) adds on (10, 20, 30…) instead of
+    /// starting over.
+    private func showSkip(_ direction: SkipFlash.Direction, at point: CGPoint? = nil) {
+        if var flash = skipFlash, flash.direction == direction {
+            flash.seconds += 10
+            flash.tick += 1
+            flash.origin = point
+            flash.leaving = false
+            skipFlash = flash
+        } else {
+            skipFlash = SkipFlash(direction: direction, seconds: 10, tick: 0, origin: point, id: UUID())
+        }
+        skipFlashHide?.cancel()
+        guard let id = skipFlash?.id else { return }
+        // After a beat the glow dissolves; it's removed once it's gone,
+        // unless another skip brought it back in meanwhile.
+        let hide = DispatchWorkItem {
+            guard skipFlash?.id == id else { return }
+            skipFlash?.leaving = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + SkipIndicator.exitDuration + 0.05) {
+                if skipFlash?.id == id, skipFlash?.leaving == true { skipFlash = nil }
+            }
+        }
+        skipFlashHide = hide
+        // A longer run gets a little longer to read its total.
+        let hold = (skipFlash?.seconds ?? 10) >= 20 ? 1.1 : 0.9
+        DispatchQueue.main.asyncAfter(deadline: .now() + hold, execute: hide)
+    }
+
     private var chromeIconColor: Color {
         if #available(iOS 26.0, *) { return settings.secondaryTextColor }
         return Color(hex: "555555")
@@ -1473,7 +1567,67 @@ struct RSVPView: View {
         wasPlayingBeforePeek = false
         tutorial.reportPeekDismissed()
     }
-    
+
+    // MARK: - Context Peek scrolling
+
+    /// One word row plus the space under it.
+    private static let peekRowPitch: CGFloat = 52
+    /// Extra space a chapter divider opens between two words.
+    private static let peekDividerSpace: CGFloat = 34
+    /// Drag distance per word.
+    private static let peekSensitivity: CGFloat = 30
+    /// Extra drag needed to cross a chapter boundary, so a quick scroll
+    /// settles on the chapter's edge word instead of sailing past it.
+    private static let peekChapterDetent: CGFloat = 24
+
+    /// Moves the wheel for a drag of `translation` points from
+    /// `peekBaseIndex`, ticking once each time the centre crosses into
+    /// another chapter.
+    private func scrollPeek(translation: CGFloat) {
+        let total = viewModel.totalWords
+        guard total > 0 else { return }
+        let step = Self.peekSensitivity
+        let forward = translation < 0 // dragging up reads ahead
+        let starts = viewModel.chapterBreakStarts
+        var budget = abs(translation)
+        var index = max(0, min(peekBaseIndex, total - 1))
+
+        while budget >= step {
+            // Next chapter boundary ahead: going forward, the next chapter's
+            // first word; going back, this chapter's first word.
+            let boundary = forward ? starts.first { $0 > index } : starts.last { $0 <= index }
+            guard let boundary else {
+                let words = Int(budget / step)
+                index += forward ? words : -words
+                budget -= CGFloat(words) * step
+                break
+            }
+            // Words to the far side of the boundary.
+            let distance = forward ? boundary - index : index - boundary + 1
+            let cost = CGFloat(distance) * step + Self.peekChapterDetent
+            if budget >= cost {
+                index = forward ? boundary : boundary - 1
+                budget -= cost
+            } else {
+                // Rest on this side's edge word until the detent is passed.
+                let words = min(Int(budget / step), distance - 1)
+                index += forward ? words : -words
+                budget -= CGFloat(words) * step
+                break
+            }
+        }
+        index = max(0, min(index, total - 1))
+
+        if index != peekIndex {
+            let lo = min(index, peekIndex), hi = max(index, peekIndex)
+            if starts.contains(where: { $0 > lo && $0 <= hi }) {
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+            peekIndex = index
+        }
+        peekDragOffset = min(budget, step) * (forward ? -1 : 1)
+    }
+
     // MARK: - Reader Mode Switching
 
     private func toggleMode() {

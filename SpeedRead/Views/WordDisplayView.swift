@@ -18,7 +18,10 @@ struct WordDisplayView: View {
     @ObservedObject var settings = SettingsManager.shared
     
     // Colors
-    private var textColor: Color {
+    private var textColor: Color { Self.textColor(for: theme) }
+    private var highlightColor: Color { Self.highlightColor(for: theme) }
+
+    static func textColor(for theme: AppTheme) -> Color {
         switch theme {
         case .black, .grey: return Color(hex: "E5E5E5")
         case .sage: return Color(hex: "758B7D")
@@ -28,8 +31,9 @@ struct WordDisplayView: View {
         default: return Color(hex: "1A1A1A")
         }
     }
-    
-    private var highlightColor: Color {
+
+    /// The focus letter's color.
+    static func highlightColor(for theme: AppTheme) -> Color {
         switch theme {
         case .sage: return Color(hex: "1A4D2E")
         case .iceBlue: return Color(hex: "134B6E")

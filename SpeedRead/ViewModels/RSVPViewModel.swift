@@ -59,17 +59,21 @@ class RSVPViewModel: ObservableObject {
     /// time. While it shows, `currentIndex` sits on the new chapter's first
     /// word and `currentWord` still holds the old chapter's last word.
     @Published private(set) var chapterBreak: ChapterBreak?
-    private var chapterBreaks: [Int: ChapterBreak] = [:]
+    private(set) var chapterBreaks: [Int: ChapterBreak] = [:]
+    /// Sorted start indices of `chapterBreaks`: where the peek wheel draws
+    /// its chapter dividers, so the wheel and the title card agree.
+    private(set) var chapterBreakStarts: [Int] = []
     /// How much longer than usual the last word of a chapter stays up.
     private let chapterEndHoldMs: Double = 450
-    /// Extra time for a chapter's first word: covers its fade-in after the
-    /// card, then a beat at full strength so it registers.
-    private let chapterStartHoldMs: Double =
-        (ChapterBreak.wordRevealDelay + ChapterBreak.wordRevealDuration) * 1000 + 120
+    /// Extra time for a chapter's first word: only the stretch while it's
+    /// still hidden behind the card's fade-out. Once it shows, it stays its
+    /// normal time, so card → first word → second word keeps one rhythm.
+    private let chapterStartHoldMs: Double = ChapterBreak.wordRevealDelay * 1000
     private var holdNextWord = false
 
     private func rebuildChapterBreaks() {
         chapterBreaks = ChapterBreak.plan(points: navigationPoints, paragraphs: paragraphs)
+        chapterBreakStarts = chapterBreaks.keys.sorted()
     }
     @Published var currentNavigationPoint: NavigationPoint?
     
@@ -102,7 +106,36 @@ class RSVPViewModel: ObservableObject {
         didSet {
             rebuildChapterBreaks()
             rebuildParagraphEnds()
+            rebuildSceneBreaks()
         }
+    }
+
+    // MARK: - Scene Breaks
+    /// Word index of each scene-break paragraph ("* * *", ". . .") → the
+    /// first index of its run, so break lines in a row count as one break.
+    private var sceneBreakRuns: [Int: Int] = [:]
+
+    private func rebuildSceneBreaks() {
+        var runs: [Int: Int] = [:]
+        for paragraph in paragraphs
+        where !paragraph.isEmpty && paragraph.wordCount == 1
+            && TextTokenizer.isSceneBreak(paragraph: paragraph.paragraphText) {
+            let index = paragraph.wordStartIndex
+            runs[index] = runs[index - 1] ?? index
+        }
+        sceneBreakRuns = runs
+    }
+
+    /// Set while the current word is a scene break: the start of its run, so
+    /// the mark animates once per break, not once per line of it.
+    var sceneBreakID: Int? { sceneBreakRuns[currentIndex] }
+
+    /// How long a scene break holds, from the last word leaving to the next
+    /// word: under a second (0.8 s at 300 wpm), a touch longer when reading
+    /// slowly. Long enough to register as a reset, short enough not to stall.
+    /// The mark times its own fade-out from this.
+    var sceneBreakSeconds: Double {
+        min(1.0, max(0.75, 0.6 + 60.0 / wordsPerMinute))
     }
 
     // MARK: - Paragraph Ends
@@ -652,6 +685,21 @@ class RSVPViewModel: ObservableObject {
         currentWord = word
         updateDialogueState(for: word)
 
+        // A scene break holds on its mark; earlier lines of a run pass
+        // straight on so the whole run is one break.
+        let delay: Double
+        if let run = sceneBreakRuns[currentIndex] {
+            delay = sceneBreakRuns[currentIndex + 1] == run ? 0.01 : sceneBreakSeconds
+        } else {
+            delay = wordDelaySeconds(for: word)
+        }
+
+        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            self?.advanceToNextWord()
+        }
+    }
+
+    private func wordDelaySeconds(for word: String) -> Double {
         let nextWord = currentIndex + 1 < words.count ? words[currentIndex + 1] : nil
         let pauseMs = TextTokenizer.pauseDelay(for: word, wpm: wordsPerMinute)
         let dialogueMs = TextTokenizer.dialogueTransitionDelay(currentWord: word, nextWord: nextWord, wpm: wordsPerMinute)
@@ -663,53 +711,52 @@ class RSVPViewModel: ObservableObject {
             holdMs += chapterStartHoldMs
             holdNextWord = false
         }
-        let delay = (pauseMs + dialogueMs + pacingMs + holdMs) / 1000.0
-        
-        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
-            self.currentIndex += 1
-            self.trackSequentialReading(newIndex: self.currentIndex)
-            self.updateProgress()
-            
-            // Check if a figure should be shown at this index (auto-popup + auto-pause)
-            let newlyTriggered = self.checkAndTriggerFigure(at: self.currentIndex)
-            if newlyTriggered {
-                self.pause()
-                return  // Stop advancing — user will resume manually
-            }
-
-            // Tutorial checkpoint gate — pauses with the previous word still
-            // displayed. Unlike figures, gates are one-shot and never re-arm.
-            if let gate = self.shouldAdvance, !gate(self.currentIndex) {
-                self.pause()
-                return
-            }
-
-            // A new chapter: show its title card, then carry on by itself.
-            if let upcoming = self.chapterBreaks[self.currentIndex] {
-                self.chapterBreak = upcoming
-                self.onProgressUpdate?(self.currentIndex, self.wordsPerMinute)
-                self.timer = Timer.scheduledTimer(withTimeInterval: upcoming.displaySeconds,
-                                                  repeats: false) { [weak self] _ in
-                    self?.finishChapterBreak()
-                }
-                return
-            }
-
-            // Checkpoint every 50 words
-            if self.currentIndex % 50 == 0 {
-                self.onProgressUpdate?(self.currentIndex, self.wordsPerMinute)
-            }
-            
-            // Update window periodically during playback
-            if self.currentIndex % 50 == 0 {
-                self.updateWindow(around: self.currentIndex)
-            }
-            
-            self.scheduleNextWord()
-        }
+        return (pauseMs + dialogueMs + pacingMs + holdMs) / 1000.0
     }
-    
+
+    private func advanceToNextWord() {
+        currentIndex += 1
+        trackSequentialReading(newIndex: currentIndex)
+        updateProgress()
+        
+        // Check if a figure should be shown at this index (auto-popup + auto-pause)
+        let newlyTriggered = checkAndTriggerFigure(at: currentIndex)
+        if newlyTriggered {
+            pause()
+            return  // Stop advancing — user will resume manually
+        }
+
+        // Tutorial checkpoint gate — pauses with the previous word still
+        // displayed. Unlike figures, gates are one-shot and never re-arm.
+        if let gate = shouldAdvance, !gate(currentIndex) {
+            pause()
+            return
+        }
+
+        // A new chapter: show its title card, then carry on by itself.
+        if let upcoming = chapterBreaks[currentIndex] {
+            chapterBreak = upcoming
+            onProgressUpdate?(currentIndex, wordsPerMinute)
+            timer = Timer.scheduledTimer(withTimeInterval: upcoming.displaySeconds,
+                                         repeats: false) { [weak self] _ in
+                self?.finishChapterBreak()
+            }
+            return
+        }
+
+        // Checkpoint every 50 words
+        if currentIndex % 50 == 0 {
+            onProgressUpdate?(currentIndex, wordsPerMinute)
+        }
+        
+        // Update window periodically during playback
+        if currentIndex % 50 == 0 {
+            updateWindow(around: currentIndex)
+        }
+        
+        scheduleNextWord()
+    }
+
     /// Track whether the reader is currently inside dialogue (between opening and closing quotes)
     private func updateDialogueState(for word: String) {
         if TextTokenizer.containsClosingQuote(word) {

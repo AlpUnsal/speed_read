@@ -15,14 +15,24 @@ struct ChapterBreak: Equatable {
     /// The chapter's name ("The Council with the Munchkins").
     let name: String
 
+    /// The card and the words never share the screen, in either direction.
+    /// Quiet time between one leaving and the other arriving.
+    static let handoffGap: Double = 0.08
+    /// Entering the card: the chapter's last word fades out, then the card
+    /// fades in once it's fully gone.
+    static let wordHideDuration: Double = 0.2
+    static let cardRevealDelay: Double = wordHideDuration + handoffGap
+    static let cardRevealDuration: Double = 0.4
+    /// Leaving the card: it fades out, then the chapter's first word comes
+    /// in once the card is fully gone, almost as a snap like every other
+    /// word, so it gets the same time on screen as any word and the second
+    /// follows in normal rhythm.
+    static let cardFadeOut: Double = 0.3
+    static let wordRevealDelay: Double = cardFadeOut + handoffGap
+    static let wordRevealDuration: Double = 0.05
+
     /// How long the card stays up: long enough to read the title, never a
     /// stall.
-    /// Leaving the card: it fades out, then the chapter's first word fades
-    /// in once the card is nearly gone, so the two never sit on top of each other.
-    static let cardFadeOut: Double = 0.3
-    static let wordRevealDelay: Double = 0.28
-    static let wordRevealDuration: Double = 0.32
-
     var displaySeconds: Double {
         let chars = (context?.count ?? 0) + (label?.count ?? 0) + name.count
         return min(2.6, 1.4 + Double(chars) * 0.02)

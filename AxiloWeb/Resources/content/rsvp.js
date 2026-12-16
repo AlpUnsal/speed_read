@@ -21,8 +21,8 @@ class AxiloRSVPEngine {
     // word starts right after ("one...two"). Lone closing marks ("”", "»")
     // join the word before; lone opening marks ("«", "“") the word after.
     tokenize(text) {
-        const components = text.trim().split(/[\s\u200B]+/).filter(c => c.length > 0);
         const words = [];
+        this.sceneBreaks = new Set();
         let pending = null;
         const hasWord = w => /[\p{L}\p{N}]/u.test(w);
         const emit = (word) => {
@@ -54,8 +54,18 @@ class AxiloRSVPEngine {
                 words.push(word);
             }
         };
-        for (const component of components) {
-            for (const part of this.splitOnPunctuation(component)) emit(part);
+        // A line of symbols only is a scene break ("* * *", "· · ·"): one
+        // word, as in the app (TextTokenizer version 3).
+        for (const line of text.trim().split(/\n/)) {
+            const parts = line.split(/[\s\u200B]+/).filter(c => c.length > 0)
+                .flatMap(c => this.splitOnPunctuation(c));
+            if (parts.length >= 2 && parts.every(p => !hasWord(p))) {
+                if (pending !== null) { words.push(pending); pending = null; }
+                this.sceneBreaks.add(words.length);
+                words.push(parts.join(""));
+                continue;
+            }
+            for (const part of parts) emit(part);
         }
         if (pending !== null) words.push(pending);
         return words.map(w => AxiloRSVPEngine.collapseLongDotRuns(w));
@@ -188,7 +198,7 @@ class AxiloRSVPEngine {
         return result.filter(w => w.length > 0);
     }
 
-    getPauseMultiplier(word) {
+    getPauseMultiplier(word, index = -1) {
         const closingPunctuation = new Set(["\"", "\u201D", "\u2019", "'", ")", "]", "}", "\u201C", "\u2018"]);
         let meaningfulChar = null;
         
@@ -200,6 +210,12 @@ class AxiloRSVPEngine {
         }
         
         const speedFactor = Math.min(1.5, Math.max(0.3, 300 / this.wpm));
+
+        // A scene break: time has passed, so a full stop of about a second.
+        if (this.sceneBreaks && this.sceneBreaks.has(index)) {
+            const baseMs = 60000 / this.wpm;
+            return Math.max(1, 1100 / baseMs);
+        }
 
         // Trailing off: the longest pause, at least 300ms extra (as in the app).
         if (AxiloRSVPEngine.endsWithEllipsis(word)) {
@@ -268,7 +284,7 @@ class AxiloRSVPEngine {
 
         const baseDelayMs = (60 / this.wpm) * 1000;
         const currentWord = this.words[this.currentIndex] || "";
-        const multiplier = this.getPauseMultiplier(currentWord);
+        const multiplier = this.getPauseMultiplier(currentWord, this.currentIndex);
         const nextDelayMs = baseDelayMs * multiplier;
 
         this.timer = setTimeout(() => {

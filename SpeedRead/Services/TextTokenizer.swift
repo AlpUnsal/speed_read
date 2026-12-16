@@ -105,7 +105,8 @@ struct TextTokenizer {
     /// made with — bump this whenever a change can alter the word count, and
     /// `LibraryManager.migrateTokenization` re-maps existing books.
     /// 1: original rules. 2: ellipses are one unit attached to their word.
-    static let currentVersion = 2
+    /// 3: a paragraph of symbols only (a scene break) is one word.
+    static let currentVersion = 3
 
     /// Same tokenization as `tokenize(_:)`, but each token carries its source
     /// range within `text` — used for word hit-testing in reading mode.
@@ -200,10 +201,21 @@ struct TextTokenizer {
             }
             joinable = true
         }
+        var paragraphStart = 0
         func endParagraph() {
             guard !legacy else { return }
             if let p = pending { result.append(p); pending = nil }
             joinable = false
+            // v3: a paragraph of symbols only is a scene break ("* * *",
+            // "· · ·", "— — —"): one word, not a string of lone symbols.
+            if version >= 3, result.count - paragraphStart >= 2,
+               result[paragraphStart...].allSatisfy({ isSymbolsOnly($0.word) }) {
+                let merged = result[paragraphStart...].map(\.word).joined()
+                let range = result[paragraphStart].range.lowerBound..<result[result.count - 1].range.upperBound
+                result.removeSubrange(paragraphStart...)
+                result.append((merged, range))
+            }
+            paragraphStart = result.count
         }
         let split: (String) -> [(String, Range<Int>)] = legacy ? legacySplitOnPunctuationWithOffsets : splitOnPunctuationWithOffsets
         var idx = 0
@@ -267,6 +279,20 @@ struct TextTokenizer {
     /// .whitespacesAndNewlines — mirrors components(separatedBy:) for real text.
     private static func isWhitespace(_ char: Character) -> Bool {
         char.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    /// True when `word` has no letters or digits at all ("***", "·", "—").
+    static func isSymbolsOnly(_ word: String) -> Bool {
+        !word.isEmpty && !word.contains { $0.isLetter || $0.isNumber }
+    }
+
+    /// A paragraph with no letters or digits ("* * *", ". . .", "§") is a
+    /// scene break: the reader marks it and lets time pass. Decided by
+    /// paragraph, never by word, so a lone "--" or "?!" inside a sentence
+    /// is never mistaken for one. An ellipsis always touches a word, so it
+    /// never makes a paragraph on its own.
+    static func isSceneBreak(paragraph text: String) -> Bool {
+        isSymbolsOnly(text.filter { !$0.isWhitespace })
     }
 
     // MARK: - Ellipses
@@ -597,6 +623,7 @@ struct TextTokenizer {
 
         if endsWithEllipsis(word) {
             // Trailing off: the longest punctuation pause, at least 300ms.
+            // (Scene breaks are timed by the reader, which knows paragraphs.)
             extraMs = max(300, base * 1.25)
         } else if let char = meaningfulChar {
             switch char {
