@@ -65,10 +65,13 @@ class RSVPViewModel: ObservableObject {
     private(set) var chapterBreakStarts: [Int] = []
     /// How much longer than usual the last word of a chapter stays up.
     private let chapterEndHoldMs: Double = 450
-    /// Extra time for a chapter's first word: only the stretch while it's
-    /// still hidden behind the card's fade-out. Once it shows, it stays its
-    /// normal time, so card → first word → second word keeps one rhythm.
-    private let chapterStartHoldMs: Double = ChapterBreak.wordRevealDelay * 1000
+    /// Extra time for a chapter's first word: the stretch while it's still
+    /// hidden behind the card's fade-out, plus a short anchor beat (about
+    /// half a word) so the eye settles before the rhythm picks up.
+    private var chapterStartHoldMs: Double {
+        let anchorMs = min(160, max(80, 0.5 * 60_000 / max(1, wordsPerMinute)))
+        return ChapterBreak.wordRevealDelay * 1000 + anchorMs
+    }
     private var holdNextWord = false
 
     private func rebuildChapterBreaks() {
