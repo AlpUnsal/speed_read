@@ -69,7 +69,7 @@ struct PeekWheelLayout {
     let dividers: [Divider]
 
     init(center: Int, total: Int, halfCount: Int,
-         pitch: CGFloat, dividerSpace: CGFloat, chapterStarts: Set<Int>) {
+         pitch: CGFloat, dividerSpace: CGFloat, chapterStarts: [Int]) {
         var rows = [Row(offset: 0, y: 0)]
         var dividers: [Divider] = []
         let reach = CGFloat(halfCount) * pitch + 0.5
@@ -87,7 +87,7 @@ struct PeekWheelLayout {
                 // later of the two words is the one that may start a chapter.
                 let later = dir > 0 ? index : index + 1
                 var step = pitch
-                if chapterStarts.contains(later) {
+                if Self.hasStart(in: chapterStarts, after: later - 1, through: later) {
                     step += dividerSpace
                     let mid = y + CGFloat(dir) * step / 2
                     if abs(mid) <= reach { dividers.append(Divider(start: later, y: mid)) }
@@ -99,5 +99,18 @@ struct PeekWheelLayout {
         }
         self.rows = rows
         self.dividers = dividers
+    }
+
+    /// Whether a chapter starts at any word in `lo+1 ... hi`. `starts` is
+    /// sorted; a binary search keeps this cheap on every drag event, even
+    /// in books with hundreds of chapters.
+    static func hasStart(in starts: [Int], after lo: Int, through hi: Int) -> Bool {
+        guard hi > lo else { return false }
+        var low = 0, high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= lo { low = mid + 1 } else { high = mid }
+        }
+        return low < starts.count && starts[low] <= hi
     }
 }

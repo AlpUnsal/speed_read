@@ -23,20 +23,25 @@ struct ChapterListView: View {
                     .ignoresSafeArea()
                 
                 VStack(spacing: 0) {
-                    // Segmented Picker
-                    Picker("View", selection: $selectedTab) {
-                        Text("Sections").tag(Tab.sections)
-                        Text("Figures").tag(Tab.figures)
-                        if !viewModel.positionHistory.isEmpty {
-                            Text("History").tag(Tab.history)
+                    // Segmented Picker — only when there is more than Sections
+                    // to choose from: Figures needs figures, History needs history.
+                    if hasFigures || hasHistory {
+                        Picker("View", selection: tabSelection) {
+                            Text("Sections").tag(Tab.sections)
+                            if hasFigures {
+                                Text("Figures").tag(Tab.figures)
+                            }
+                            if hasHistory {
+                                Text("History").tag(Tab.history)
+                            }
                         }
+                        .pickerStyle(SegmentedPickerStyle())
+                        .padding(.horizontal)
+                        .padding(.vertical, 8)
+                        .background(settings.backgroundColor)
                     }
-                    .pickerStyle(SegmentedPickerStyle())
-                    .padding(.horizontal)
-                    .padding(.vertical, 8)
-                    .background(settings.backgroundColor)
-                    
-                    if selectedTab == .sections {
+
+                    if activeTab == .sections {
                         if viewModel.navigationPoints.isEmpty {
                             Spacer()
                             VStack(spacing: 12) {
@@ -73,36 +78,26 @@ struct ChapterListView: View {
                                 }
                             }
                         }
-                    } else if selectedTab == .figures {
-                        // Figures Tab
-                        if viewModel.figureAnnotations.isEmpty {
-                            Spacer()
-                            VStack(spacing: 12) {
-                                Text("No figures available")
-                                    .font(.custom("EBGaramond-Regular", size: 16))
-                                    .foregroundColor(secondaryTextColor)
-                            }
-                            Spacer()
-                        } else {
-                            ScrollView {
-                                LazyVStack(spacing: 0) {
-                                    ForEach(Array(viewModel.figureAnnotations.enumerated()), id: \.element.id) { index, figure in
-                                        FigureRow(
-                                            figure: figure,
-                                            onTap: {
-                                                viewModel.showKnownFigure(figure)
-                                                isPresented = false
-                                            }
-                                        )
-                                        
-                                        if index < viewModel.figureAnnotations.count - 1 {
-                                            Divider()
-                                                .background(dividerColor)
+                    } else if activeTab == .figures {
+                        // Figures Tab (only reachable when the document has figures)
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(viewModel.figureAnnotations.enumerated()), id: \.element.id) { index, figure in
+                                    FigureRow(
+                                        figure: figure,
+                                        onTap: {
+                                            viewModel.showKnownFigure(figure)
+                                            isPresented = false
                                         }
+                                    )
+                                    
+                                    if index < viewModel.figureAnnotations.count - 1 {
+                                        Divider()
+                                            .background(dividerColor)
                                     }
                                 }
-                                .padding(.vertical, 8)
                             }
+                            .padding(.vertical, 8)
                         }
                     } else {
                         // History Tab — recent positions the user can jump back to
@@ -139,7 +134,7 @@ struct ChapterListView: View {
                     }
                 }
             }
-            .navigationTitle(selectedTab == .sections ? "Sections" : (selectedTab == .figures ? "Figures" : "History"))
+            .navigationTitle(activeTab == .sections ? "Sections" : (activeTab == .figures ? "Figures" : "History"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -147,6 +142,24 @@ struct ChapterListView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Tabs
+
+    private var hasFigures: Bool { !viewModel.figureAnnotations.isEmpty }
+    private var hasHistory: Bool { !viewModel.positionHistory.isEmpty }
+
+    /// The tab actually shown: a tab with nothing in it falls back to Sections.
+    private var activeTab: Tab {
+        switch selectedTab {
+        case .figures where !hasFigures, .history where !hasHistory: return .sections
+        default: return selectedTab
+        }
+    }
+
+    /// Picker binding that never selects a hidden segment.
+    private var tabSelection: Binding<Tab> {
+        Binding(get: { activeTab }, set: { selectedTab = $0 })
     }
 
     // MARK: - Contents
@@ -368,7 +381,7 @@ struct ContentsRow: View {
             HStack(alignment: .lastTextBaseline, spacing: 0) {
                 if showsNumeralColumn {
                     Text(entry.numeral ?? "")
-                        .font(.custom("EBGaramond-Regular", size: 16))
+                        .font(.custom("EBGaramond-Regular", size: isCurrent ? 17 : 16))
                         .foregroundColor(numeralColor)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
@@ -377,10 +390,13 @@ struct ContentsRow: View {
                 }
                 HStack(alignment: .lastTextBaseline, spacing: 8) {
                     Text(entry.name)
-                        .font(.custom("EBGaramond-Regular", size: 18))
+                        .font(.custom("EBGaramond-Regular", size: isCurrent ? 20.5 : 18))
                         .foregroundColor(titleColor)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
+                        // Always one line: a long title first eases down to
+                        // the list's normal size, then ends in "…".
+                        .lineLimit(1)
+                        .minimumScaleFactor(isCurrent ? 18 / 20.5 : 1)
+                        .truncationMode(.tail)
                         .layoutPriority(1)
                     DottedLeader()
                         .stroke(leaderColor, style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: [0.1, 4]))
@@ -397,7 +413,7 @@ struct ContentsRow: View {
             }
             .padding(.leading, Self.spineInset + 2 + (showsNumeralColumn ? 0 : 16))
             .padding(.trailing, 24)
-            .padding(.vertical, 11)
+            .padding(.vertical, isCurrent ? 15 : 11)
             .frame(minHeight: 44)
             .background(alignment: .leading) {
                 ContentsSpine(fill: entry.spineFill, marksPosition: marksPosition ?? (entry.state == .current))
@@ -416,6 +432,10 @@ struct ContentsRow: View {
         default: return true
         }
     }
+
+    /// The entry being read sits a step larger, with a little more air,
+    /// so it stands out in the list without changing weight.
+    private var isCurrent: Bool { entry.state == .current }
 
     private var numeralColor: Color {
         switch entry.state {

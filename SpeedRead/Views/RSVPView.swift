@@ -88,6 +88,12 @@ struct RSVPView: View {
     /// Drag translation when the exit swipe took hold; nil when not swiping.
     @State private var exitDragOrigin: CGFloat? = nil
     @State private var resumeAfterExitDrag = false
+    // True while each drag that can move the reader is live. Unlike
+    // onEnded, these reset even when the system cancels the touch
+    // (app backgrounded, Control Center, an alert), so a swipe cut off
+    // mid-way can't leave the reader stuck half off screen.
+    @GestureState private var peekZoneGestureLive = false
+    @GestureState private var exitSwipeGestureLive = false
     @State private var wasPlayingBeforePeek = false
 
     // Double-tap tracking (manual, to avoid SwiftUI's single-tap delay)
@@ -632,6 +638,7 @@ struct RSVPView: View {
                             .position(x: geo.size.width * 0.15, y: peekZoneY)
                             .gesture(
                                 DragGesture(coordinateSpace: .global)
+                                    .updating($peekZoneGestureLive) { _, live, _ in live = true }
                                     .onChanged { value in
                                         if !peekZoneDragActive {
                                             peekZoneDragActive = true
@@ -691,9 +698,7 @@ struct RSVPView: View {
                                             return
                                         }
                                         edgeDragIntent = .none
-                                        // Update base index to current peek position for continuous scrolling
-                                        peekBaseIndex = peekIndex
-                                        peekDragOffset = 0
+                                        settlePeek()
                                     }
                             )
                             .onTapGesture(coordinateSpace: .global) { location in
@@ -734,7 +739,7 @@ struct RSVPView: View {
                             center: peekIndex, total: viewModel.totalWords,
                             halfCount: isLandscape ? 3 : 7,
                             pitch: Self.peekRowPitch, dividerSpace: Self.peekDividerSpace,
-                            chapterStarts: Set(viewModel.chapterBreakStarts))
+                            chapterStarts: viewModel.chapterBreakStarts)
                         let peekReach = CGFloat(isLandscape ? 3 : 7) * Self.peekRowPitch
                         ZStack {
                             ForEach(peekLayout.dividers) { divider in
@@ -809,7 +814,7 @@ struct RSVPView: View {
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(y: peekDragOffset * 0.3 + ((showFigureViewer && !showFigureExpanded) ? UIScreen.main.bounds.height * 0.15 : 0))
+                        .offset(y: peekColumnOffset + ((showFigureViewer && !showFigureExpanded) ? UIScreen.main.bounds.height * 0.15 : 0))
                     }
                     .contentShape(Rectangle())
                     .gesture(
@@ -818,8 +823,7 @@ struct RSVPView: View {
                                 scrollPeek(translation: value.translation.height)
                             }
                             .onEnded { _ in
-                                peekBaseIndex = peekIndex
-                                peekDragOffset = 0
+                                settlePeek()
                             }
                     )
                     .onTapGesture {
@@ -1057,6 +1061,7 @@ struct RSVPView: View {
             }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 20, coordinateSpace: .global)
+                    .updating($exitSwipeGestureLive) { _, live, _ in live = true }
                     .onChanged { value in
                         // Once the exit swipe has hold, it follows the finger
                         // both ways until release.
@@ -1086,6 +1091,8 @@ struct RSVPView: View {
                 DictionaryView(term: definedWord.term)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+                // Leaving the app mid-swipe: settle the reader back open.
+                settleInterruptedExitDrag(resume: false)
                 viewModel.pause()
                 uiHideTimer?.invalidate()
                 withAnimation { showUI = true }
@@ -1308,6 +1315,22 @@ struct RSVPView: View {
             }
         }
         .offset(x: exitDragOffset)
+        // A drag the system cancelled never reaches onEnded; its gesture
+        // state still resets, so clean up here.
+        .onChange(of: peekZoneGestureLive) { _, live in
+            guard !live, peekZoneDragActive else { return }
+            let wasExit = edgeDragIntent == .exit
+            peekZoneDragActive = false
+            edgeDragIntent = .none
+            if !wasExit {
+                peekBaseIndex = peekIndex
+                peekDragOffset = 0
+            }
+            settleInterruptedExitDrag(resume: true)
+        }
+        .onChange(of: exitSwipeGestureLive) { _, live in
+            if !live { settleInterruptedExitDrag(resume: true) }
+        }
     }
     
     // MARK: - Chrome styling
@@ -1557,6 +1580,25 @@ struct RSVPView: View {
             }
         }
     }
+
+    /// The exit swipe was cut off without a release (touch cancelled, app
+    /// left): spring back open like letting go early. `resume` restarts
+    /// reading if the swipe paused it; not when the app is leaving.
+    private func settleInterruptedExitDrag(resume: Bool) {
+        // Nil once released (sliding out or springing back already).
+        guard exitDragOrigin != nil else { return }
+        // One drag ended but the other still has the finger: keep following.
+        if resume && (peekZoneGestureLive || exitSwipeGestureLive) { return }
+        exitDragOrigin = nil
+        edgeDragIntent = .none
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+            exitDragOffset = 0
+        }
+        if resumeAfterExitDrag {
+            resumeAfterExitDrag = false
+            if resume { viewModel.play() }
+        }
+    }
     
     private func hideContextPeek() {
         withAnimation(.easeOut(duration: 0.3)) {
@@ -1574,58 +1616,67 @@ struct RSVPView: View {
     private static let peekRowPitch: CGFloat = 52
     /// Extra space a chapter divider opens between two words.
     private static let peekDividerSpace: CGFloat = 34
-    /// Drag distance per word.
+    /// Drag distance per word, the same across a chapter boundary as
+    /// anywhere else: the wheel never makes you push harder at a divider.
     private static let peekSensitivity: CGFloat = 30
-    /// Extra drag needed to cross a chapter boundary, so a quick scroll
-    /// settles on the chapter's edge word instead of sailing past it.
-    private static let peekChapterDetent: CGFloat = 24
+    /// One generator for the chapter tick, kept warm while the wheel is
+    /// open so the tap lands on the frame the divider passes the centre.
+    private static let peekChapterTick = UISelectionFeedbackGenerator()
 
     /// Moves the wheel for a drag of `translation` points from
-    /// `peekBaseIndex`, ticking once each time the centre crosses into
-    /// another chapter.
+    /// `peekBaseIndex`: one word per `peekSensitivity` points, with the
+    /// leftover drift carried by `peekDragOffset`. Chapter boundaries cost
+    /// nothing extra; crossing one only ticks.
     private func scrollPeek(translation: CGFloat) {
         let total = viewModel.totalWords
         guard total > 0 else { return }
         let step = Self.peekSensitivity
-        let forward = translation < 0 // dragging up reads ahead
-        let starts = viewModel.chapterBreakStarts
-        var budget = abs(translation)
-        var index = max(0, min(peekBaseIndex, total - 1))
+        let words = Int(-translation / step) // dragging up reads ahead
+        let index = max(0, min(peekBaseIndex + words, total - 1))
 
-        while budget >= step {
-            // Next chapter boundary ahead: going forward, the next chapter's
-            // first word; going back, this chapter's first word.
-            let boundary = forward ? starts.first { $0 > index } : starts.last { $0 <= index }
-            guard let boundary else {
-                let words = Int(budget / step)
-                index += forward ? words : -words
-                budget -= CGFloat(words) * step
-                break
-            }
-            // Words to the far side of the boundary.
-            let distance = forward ? boundary - index : index - boundary + 1
-            let cost = CGFloat(distance) * step + Self.peekChapterDetent
-            if budget >= cost {
-                index = forward ? boundary : boundary - 1
-                budget -= cost
-            } else {
-                // Rest on this side's edge word until the detent is passed.
-                let words = min(Int(budget / step), distance - 1)
-                index += forward ? words : -words
-                budget -= CGFloat(words) * step
-                break
-            }
-        }
-        index = max(0, min(index, total - 1))
-
+        // Wake the Taptic Engine as a drag starts and after each word, so
+        // a crossing ticks on time rather than after a cold start.
+        var wake = peekDragOffset == 0
         if index != peekIndex {
             let lo = min(index, peekIndex), hi = max(index, peekIndex)
-            if starts.contains(where: { $0 > lo && $0 <= hi }) {
-                UISelectionFeedbackGenerator().selectionChanged()
+            if PeekWheelLayout.hasStart(in: viewModel.chapterBreakStarts, after: lo, through: hi) {
+                Self.peekChapterTick.selectionChanged()
             }
             peekIndex = index
+            wake = true
         }
-        peekDragOffset = min(budget, step) * (forward ? -1 : 1)
+        if wake { Self.peekChapterTick.prepare() }
+        peekDragOffset = translation.truncatingRemainder(dividingBy: step)
+    }
+
+    /// Ends a wheel drag: the next drag continues from the word now at the
+    /// centre. Letting go partway into a chapter-crossing step eases the
+    /// column back instead of snapping it through the divider's space.
+    private func settlePeek() {
+        let glided = abs(peekColumnOffset) > Self.peekSensitivity * 0.3 + 0.5
+        peekBaseIndex = peekIndex
+        if glided {
+            withAnimation(.easeOut(duration: 0.15)) { peekDragOffset = 0 }
+        } else {
+            peekDragOffset = 0
+        }
+    }
+
+    /// How far the wheel's column follows the finger between word steps.
+    /// Normally 30% of the leftover drag. On the step that crosses a
+    /// chapter boundary the column also glides through the divider's extra
+    /// space with the finger, so the divider meets the centre line just as
+    /// the step lands and the step itself is no bigger than any other.
+    private var peekColumnOffset: CGFloat {
+        let leftover = peekDragOffset // (-step, step); < 0 reading ahead
+        var offset = leftover * 0.3
+        let next = leftover < 0 ? peekIndex + 1 : (leftover > 0 ? peekIndex - 1 : peekIndex)
+        if next != peekIndex, next >= 0, next < viewModel.totalWords,
+           PeekWheelLayout.hasStart(in: viewModel.chapterBreakStarts,
+                                    after: min(next, peekIndex), through: max(next, peekIndex)) {
+            offset += leftover / Self.peekSensitivity * Self.peekDividerSpace
+        }
+        return offset
     }
 
     // MARK: - Reader Mode Switching
